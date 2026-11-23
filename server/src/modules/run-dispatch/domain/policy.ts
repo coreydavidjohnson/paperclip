@@ -8,6 +8,7 @@
 /** The retry reason a run carries, reduced to the kinds a gate cares about. */
 export type RetryReasonKind =
   | "max_turn_continuation"
+  | "transient_failure"
   | "disposition_repair"
   | "native_safe_replacement"
   | "ai_connection_wait"
@@ -363,9 +364,9 @@ export function decideScheduledRetryGate(
     };
   }
 
-  if (facts.retryReasonKind === "native_safe_replacement" && facts.issueStatus === "blocked") {
+  if ((facts.retryReasonKind === "native_safe_replacement" || facts.retryReasonKind === "transient_failure") && facts.issueStatus === "blocked") {
     return { allowed: false, issueId: facts.issueId, errorCode: "issue_blocked",
-      reason: "Scheduled replacement suppressed because the task was blocked after recovery",
+      reason: "Scheduled retry suppressed because the task is blocked",
       details: { issueId: facts.issueId } };
   }
 
@@ -602,9 +603,9 @@ export function decideQueuedRunStaleness(
         unresolvedBlockerCount: facts.dependenciesBlocked.unresolvedBlockerCount } };
   }
 
-  if (facts.retryReasonKind === "native_safe_replacement" && facts.issueStatus === "blocked") {
+  if ((facts.retryReasonKind === "native_safe_replacement" || facts.retryReasonKind === "transient_failure") && facts.issueStatus === "blocked") {
     return { stale: true, errorCode: "issue_blocked",
-      reason: "Cancelled because the task was blocked before replacement dispatch",
+      reason: "Cancelled because the task was blocked before retry dispatch",
       details: { issueId: facts.issueId } };
   }
 

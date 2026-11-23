@@ -67,6 +67,15 @@ function baseStalenessFacts(): QueuedRunFacts {
   };
 }
 
+it("does not schedule, promote, or dispatch an automatic transient retry for a blocked issue", () => {
+  const gate = { ...baseGateFacts(), retryReasonKind: "transient_failure" } as const;
+  const queued = { ...baseStalenessFacts(), retryReasonKind: "transient_failure", wakeReason: "transient_failure_retry", retryReason: "transient_failure" } as const;
+  expect(decideScheduledRetryGate(gate, NOW)).toEqual({ allowed: true });
+  expect(decideQueuedRunStaleness(queued, NOW)).toEqual({ stale: false });
+  expect(decideScheduledRetryGate({ ...gate, issueStatus: "blocked" }, NOW)).toMatchObject({ allowed: false, errorCode: "issue_blocked" });
+  expect(decideQueuedRunStaleness({ ...queued, issueStatus: "blocked" }, NOW)).toMatchObject({ stale: true, errorCode: "issue_blocked" });
+});
+
 describe("decideScheduledRetryGate", () => {
   it("allows the current reviewer and rejects a replaced participant", () => {
     const facts: ScheduledRetryFacts = {
