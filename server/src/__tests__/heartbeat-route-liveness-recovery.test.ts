@@ -34,7 +34,7 @@ describe("route liveness recovery", () => {
   const [approval] = await db.insert(approvals).values({ companyId: run.companyId, type: "request_board_approval", status: "pending", requestedByAgentId: run.agentId, payload: { title: "[test] resume" } }).returning();
   await db.insert(issueApprovals).values({ companyId: run.companyId, issueId: task.id, approvalId: approval.id });
   let blockerId: string | undefined;
-  if (gate === "question") await db.insert(issueThreadInteractions).values({ companyId: run.companyId, issueId: task.id, kind: "ask_user_questions", status: "pending", payload: {} });
+  if (gate === "question") await db.insert(issueThreadInteractions).values({ companyId: run.companyId, issueId: task.id, kind: "ask_user_questions", status: "pending", payload: { version: 1, questions: [{ id: "next", prompt: "Confirm the next step?", selectionMode: "single", required: true, options: [{ id: "confirm", label: "Confirm" }] }] } });
   if (gate === "dependency") {
    const [blocker] = await db.insert(issues).values({ companyId: run.companyId, title: "[test] prerequisite", status: "todo" }).returning();
    blockerId = blocker.id;

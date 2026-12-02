@@ -22,12 +22,12 @@ describeEmbeddedPostgres("issue list optional metadata", () => {
     ["&attention=blocked", "blocked"],
     ["", "in_review"],
     ["&view=compact", "in_review"],
-  ])(
+  ] as const)(
     "preserves default metadata and UI-read fields when opting out (%s, %s)",
     async (context, status) => {
       const company = await seedCompanyWithBoardAccess(ctx.db, "List metadata");
       const id = randomUUID();
-      const descriptor = { owner: "board", action: "Inspect the blocked fixture" };
+      const descriptor = { owner: "board" as const, action: "Inspect the blocked fixture" };
       await ctx.db.insert(issues).values({
         id, companyId: company.companyId, title: "Blocked fixture",
         status, priority: "medium",

@@ -87,7 +87,7 @@ comment id: ${comments[12]}
 
   it("compares actual old/new candidate order with tied timestamps and exposes marker-distance ties", async () => {
     const f = await seed(), at = new Date("2026-02-02T12:00:00Z"), comment = randomUUID();
-    const ids = Array.from({ length: 32 }, () => randomUUID());
+    const ids: string[] = Array.from({ length: 32 }, () => randomUUID());
     await db.insert(heartbeatRuns).values(ids.map((id, i) => ({ id, companyId: f.company, agentId: i % 2 ? f.secondAgent : f.agent, status: "succeeded", createdAt: at, startedAt: at, finishedAt: at, contextSnapshot: { issueId: f.issue } })));
     const oldMembership = sql`${heartbeatRuns.contextSnapshot} ->> 'issueId' = ${f.issue} or exists (select 1 from activity_log where company_id = ${f.company} and entity_type = 'issue' and entity_id = ${f.issue} and run_id = ${heartbeatRuns.id})`;
     const select = (membership: ReturnType<typeof sql>) => db.select({ runId: heartbeatRuns.id, agentId: heartbeatRuns.agentId, createdAt: heartbeatRuns.createdAt, startedAt: heartbeatRuns.startedAt, finishedAt: heartbeatRuns.finishedAt }).from(heartbeatRuns).where(and(eq(heartbeatRuns.companyId, f.company), membership)).orderBy(desc(heartbeatRuns.createdAt));

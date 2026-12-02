@@ -126,7 +126,7 @@ describePostgres("Chief relay secret proposal service", () => {
     expect((await db.select().from(agents).where(eq(agents.id, f.agentId)))[0].adapterConfig).toMatchObject({ env: { RELAY_TOKEN: { type: "secret_ref", secretId: secret.id } } });
     const [interaction] = await db.select().from(issueThreadInteractions);
     expect(interaction).toMatchObject({ status: "accepted", resolvedByAgentId: f.actor.agentId, resolvedByRunId: f.actor.runId, resolvedByUserId: null, result: { outcome: "accepted", secretProposal: { status: "executed" } } });
-    expect((interaction.result as Record<string, unknown>).chiefRelay).toEqual(f.actor.chiefRelay);
+    expect(interaction.result).toHaveProperty("chiefRelay", f.actor.chiefRelay);
     const approvals = await db.select().from(activityLog).where(eq(activityLog.action, "secret.proposal.approved"));
     expect(approvals).toHaveLength(2);
     for (const approval of approvals) expect(approval).toMatchObject({ actorType: "agent", actorId: f.actor.agentId, agentId: f.actor.agentId, runId: f.actor.runId });

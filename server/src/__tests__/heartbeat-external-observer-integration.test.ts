@@ -1,11 +1,11 @@
-import { agents, companies, createDb, heartbeatRuns, issues, agentWakeupRequests, runLivenessOutbox, approvals, issueApprovals, issueThreadInteractions, issueRelations } from "@paperclipai/db";
+import { agents, authUsers, companies, companyMemberships, createDb, heartbeatRuns, issues, agentWakeupRequests, runLivenessOutbox, approvals, issueApprovals, issueThreadInteractions, issueRelations } from "@paperclipai/db";
 import { eq } from "drizzle-orm";
-import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi, type Mock } from "vitest";
 import { getEmbeddedPostgresTestSupport, startEmbeddedPostgresTestDatabase } from "./helpers/embedded-postgres.js";
 import { heartbeatService } from "../services/heartbeat.js";
 const { execute, observe, probe } = vi.hoisted(() => ({ execute: vi.fn(), observe: vi.fn(), probe: vi.fn() }));
 vi.mock("../adapters/index.js", async original => ({ ...await original<typeof import("../adapters/index.js")>(), getServerAdapter: vi.fn(() => ({ type: "test_external", execute, observeRun: observe, probeRun: probe })) }));
-const { resolveConfig, leaseStops } = vi.hoisted(() => ({ resolveConfig: vi.fn(), leaseStops: [] as Array<ReturnType<typeof vi.fn>> }));
+const { resolveConfig, leaseStops } = vi.hoisted(() => ({ resolveConfig: vi.fn(), leaseStops: [] as Array<Mock<() => void>> }));
 vi.mock("../services/secrets.js", async original => {
  const actual = await original<typeof import("../services/secrets.js")>();
  return { ...actual, secretService: (...args: Parameters<typeof actual.secretService>) => ({
@@ -23,7 +23,12 @@ vi.mock("../services/legacy-controller-lease.js", async original => {
 const support = await getEmbeddedPostgresTestSupport();
 describe.skipIf(!support.supported)("external heartbeat observer integration", () => {
  let db: ReturnType<typeof createDb>, temp: Awaited<ReturnType<typeof startEmbeddedPostgresTestDatabase>>, heartbeat: ReturnType<typeof heartbeatService>;
- beforeAll(async () => { temp = await startEmbeddedPostgresTestDatabase("external-observer-"); db = createDb(temp.connectionString); heartbeat = heartbeatService(db); }, 120000);
+ beforeAll(async () => {
+  temp = await startEmbeddedPostgresTestDatabase("external-observer-");
+  db = createDb(temp.connectionString);
+  heartbeat = heartbeatService(db);
+  await db.insert(authUsers).values({ id: "board-user", name: "Test board", email: "board@example.test", createdAt: new Date(), updatedAt: new Date() });
+ }, 120000);
  afterAll(async () => { await heartbeat?.drainActiveRunExecutions(); await db?.$client.end({ timeout: 0 }); await temp?.cleanup(); });
  async function fixture() {
   const {getServerAdapter}=await import("../adapters/index.js");
@@ -32,6 +37,7 @@ describe.skipIf(!support.supported)("external heartbeat observer integration", (
   resolveConfig.mockReset().mockImplementation(async (_company, config) => ({ config, secretKeys: new Set<string>() }));
   leaseStops.length = 0;
   const [company] = await db.insert(companies).values({ name: "Observer", issuePrefix: crypto.randomUUID().slice(0, 8) }).returning();
+  await db.insert(companyMemberships).values({ companyId: company.id, principalType: "user", principalId: "board-user", status: "active", membershipRole: "member" });
   const [agent] = await db.insert(agents).values({ companyId: company.id, name: "Observer", adapterType: "test_external", status: "running" }).returning();
   return (await db.insert(heartbeatRuns).values({ companyId: company.id, agentId: agent.id, runtimeMode: "legacy", status: "running", runnerProfileJson: { externalObservation: { adapterType: "test_external", config: {} } }, startedAt: new Date(Date.now()-3600000), externalRunHandle: { sessionId: "existing", turnRef: "turn", dispatch: "accepted" } }).returning())[0];
  }
@@ -143,7 +149,7 @@ describe.skipIf(!support.supported)("external heartbeat observer integration", (
   } else if(kind==="approval") {
    const [approval]=await db.insert(approvals).values({companyId:run.companyId,type:"test",status:"pending",payload:{}}).returning();
    await db.insert(issueApprovals).values({companyId:run.companyId,issueId:task.id,approvalId:approval.id});
-  } else await db.insert(issueThreadInteractions).values({companyId:run.companyId,issueId:task.id,kind:"question",status:"pending",payload:{}} as never);
+  } else await db.insert(issueThreadInteractions).values({companyId:run.companyId,issueId:task.id,kind:"ask_user_questions",status:"pending",payload:{version:1,questions:[{id:"next",prompt:"Confirm the next step?",selectionMode:"single",required:true,options:[{id:"confirm",label:"Confirm"}]}]}});
   probe.mockResolvedValue({state:"gone",authoritative:true,reason:"gone while waiting"});
   execute.mockImplementationOnce(async ctx=>{
    expect(ctx.context.recovery).toMatchObject({predecessorRunId:run.id,outcomesUnknown:true});

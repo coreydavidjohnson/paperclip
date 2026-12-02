@@ -641,7 +641,7 @@ describeEmbeddedPostgres("issueThreadInteractionService", () => {
       await expect(interactionsSvc.create({ id: fixture.issueId, companyId: fixture.companyId },
         questionCreateInput(fixture.runId), { agentId: fixture.agentId, runId: fixture.runId },
       )).rejects.toMatchObject({ status: 409, details: { reason: "newer_comment_not_delivered", commentIds: [commentId] } });
-      expect(await interactionsSvc.listForIssue(fixture.companyId, fixture.issueId)).toEqual([]);
+      expect(await interactionsSvc.listForIssue(fixture.issueId)).toEqual([]);
     },
   );
 

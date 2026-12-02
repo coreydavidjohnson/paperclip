@@ -231,7 +231,7 @@ describePg("decisionService", () => {
     const { chiefRelay } = await relayContext();
     await db.update(decisions).set({ status: "decided", executionStatus: "running", chosenOptionId: "yes", decidedByUserId: null,
       decidedAt: new Date(), updatedAt: new Date(Date.now() - 120_000), metadata: { ...created.metadata, chiefRelay } }).where(eq(decisions.id, created.id));
-    expect(await service().sweepExpired()).toMatchObject({ resumed: 1 });
+    expect(await service().recoverEffects()).toMatchObject({ resumed: 1 });
     const comments = await db.select().from(issueComments).where(eq(issueComments.issueId, targetIssueId));
     expect(comments[0]).toMatchObject({ authorAgentId: chiefRelay.agentId, authorUserId: null });
   });

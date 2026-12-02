@@ -141,7 +141,7 @@ describe("stale recovery and post-Stop delivery (simulated adapter, real Postgre
   expect(execute.mock.calls[0][0].context.wakeCommentIds).toContain(fresh.body.id);
   if(kind==="answer") {
    const saved=(await db.select().from(issueThreadInteractions).where(eq(issueThreadInteractions.id,cardId)))[0];
-   expect(saved.result?.answers).toHaveLength(1);
+   expect(saved.result).toMatchObject({ answers: [expect.objectContaining({questionId:"next",optionIds:["verify"]})] });
    await questionResponseDeliveryService(db,{heartbeat}).deliver(cardId);
   }
   await heartbeat.resumeQueuedRuns(); await heartbeat.consumeExternalRunLivenessOutbox(); await heartbeat.drainActiveRunExecutions();

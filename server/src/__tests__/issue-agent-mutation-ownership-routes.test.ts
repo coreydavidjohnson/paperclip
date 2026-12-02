@@ -6,6 +6,7 @@ import { PgDialect } from "drizzle-orm/pg-core";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { HttpError } from "../errors.js";
 import type { LogActivityInput } from "../services/activity-log.js";
+import type { issueRecoveryActionService } from "../services/issue-recovery-actions.js";
 import { hoistModuleGraph } from "./helpers/hoist-module-graph.js";
 import { inboxBlockedActivity } from "../../../tests/runner-e2e/product-journeys/inbox-triage-fixture.js";
 
@@ -99,7 +100,7 @@ const mockIssueApprovalService = vi.hoisted(() => ({
 const mockIssueRecoveryActionService = vi.hoisted(() => ({
   getActiveForIssue: vi.fn(async (): Promise<unknown> => null),
   listActiveForIssues: vi.fn(async () => new Map()),
-  resolveActiveForIssue: vi.fn(async (): Promise<unknown> => null),
+  resolveActiveForIssue: vi.fn<(...args: Parameters<ReturnType<typeof issueRecoveryActionService>["resolveActiveForIssue"]>) => Promise<unknown>>(async () => null),
 }));
 const mockTaskWatchdogService = vi.hoisted(() => ({
   getActiveForIssue: vi.fn(async () => null),

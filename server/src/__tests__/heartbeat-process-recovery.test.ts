@@ -7915,7 +7915,7 @@ describeEmbeddedPostgres("heartbeat orphaned process recovery", () => {
     ]);
 
     await db.insert(issueRelations).values([openChildTodoId, openChildInProgressId, doneChildId].map(blockerId => ({
-      companyId, issueId: blockerId, relatedIssueId: issueId, type: "blocks",
+      companyId, issueId: blockerId, relatedIssueId: issueId, type: "blocks" as const,
     })));
 
     const heartbeat = heartbeatService(db);

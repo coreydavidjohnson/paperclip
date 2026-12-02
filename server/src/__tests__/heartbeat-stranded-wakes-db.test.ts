@@ -26,13 +26,10 @@ function callbacks(db: Db) {
     getAgentInvokability: vi.fn<HeartbeatQueueDependencies["getAgentInvokability"]>(async () => ({ invokable: true })),
     getWorktreeExecutionCutoff: vi.fn(async () => null),
     applyRunDispatchPostCommitEffects: vi.fn(),
-    issuesSvc: {
-      getDependencyReadiness: vi.fn<HeartbeatQueueDependencies["issuesSvc"]["getDependencyReadiness"]>(),
-      listDependencyReadiness: vi.fn(async () => new Map()),
-    },
+    issuesSvc: issueService(db),
     treeControlSvc: { getActivePauseHoldGate: vi.fn(async () => null) },
     budgets: { getInvocationBlock: vi.fn(async () => null) },
-    instanceSettings: { getExperimental: vi.fn<HeartbeatQueueDependencies["instanceSettings"]["getExperimental"]>() },
+    instanceSettings: instanceSettingsService(db),
     runDispatch: createRunDispatch(db),
     wakeQueue: {
       createAdmissionTransactionScope: vi.fn<ReturnType<typeof createWakeQueue>["createAdmissionTransactionScope"]>(),
@@ -50,7 +47,7 @@ function callbacks(db: Db) {
     canStartNewExternalBotWork: vi.fn(async () => true),
     executeRun: vi.fn(async () => undefined),
     applyWakeQueuePostCommitEffects: vi.fn(async () => undefined),
-    releaseIssueExecutionAndPromote: vi.fn(async () => undefined),
+    releaseIssueExecutionAndPromote: vi.fn<HeartbeatQueueDependencies["releaseIssueExecutionAndPromote"]>(async () => undefined),
     publishRunLifecyclePluginEvent: vi.fn(),
     cancelRunInternal: vi.fn(async () => undefined),
     cancelActiveForAgentInternal: vi.fn(async () => undefined),
@@ -89,8 +86,6 @@ describe.skipIf(!support.supported)("stranded deferred wakes (PER-1016)", () => 
     }
     const deps = callbacks(db);
     deps.getAgent.mockResolvedValue(agent);
-    deps.instanceSettings = instanceSettingsService(db) as typeof deps.instanceSettings;
-    deps.issuesSvc = issueService(db) as typeof deps.issuesSvc;
     const wakeQueue = createWakeQueue(db, {
       resolveResponsibleUserId: async () => "board-user", getRoutineEnv: async () => ({routineId:null, env:null, responsibleUserId:null}),
       resolveSessionBeforeForWakeup: async () => null,

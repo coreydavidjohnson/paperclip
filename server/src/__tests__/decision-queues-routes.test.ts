@@ -28,6 +28,7 @@ import {
 } from "./helpers/embedded-postgres.js";
 import { errorHandler } from "../middleware/index.js";
 import { decisionQueueRoutes } from "../routes/decision-queues.js";
+import type { AuthorizationActor } from "../services/authorization.js";
 import { canReadDecisionSource, decisionQueueService } from "../services/decision-queues.js";
 
 const external = resolveExternalTestDatabaseUrl("PAPERCLIP_DECISION_QUEUES_TEST_DATABASE_URL");
@@ -130,7 +131,7 @@ describeEmbeddedPostgres("decision queue routes", () => {
     return testApp;
   }
 
-  function boardActor(companyId: string, userId = "board-user") {
+  function boardActor(companyId: string, userId = "board-user"): AuthorizationActor {
     return {
       type: "board",
       source: "local_implicit",
@@ -140,7 +141,7 @@ describeEmbeddedPostgres("decision queue routes", () => {
     };
   }
 
-  function agentActor(companyId: string, agentId: string) {
+  function agentActor(companyId: string, agentId: string): AuthorizationActor {
     return {
       type: "agent",
       source: "agent_key",

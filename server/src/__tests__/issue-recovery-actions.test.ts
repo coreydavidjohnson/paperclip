@@ -2484,7 +2484,7 @@ describeEmbeddedPostgres("issue recovery actions", () => {
     const [comment] = await db.insert(issueComments).values({ companyId, issueId: sourceIssueId,
       authorType: "user", authorUserId: responsibleUserId, body: "Continue from saved work without repeating unknown actions." }).returning();
     const opts = { source: "on_demand" as const, triggerDetail: "manual" as const, reason: "issue_commented",
-      payload: { issueId: sourceIssueId, commentId: comment!.id }, requestedByActorType: "user", requestedByActorId: responsibleUserId,
+      payload: { issueId: sourceIssueId, commentId: comment!.id }, requestedByActorType: "user" as const, requestedByActorId: responsibleUserId,
       contextSnapshot: { issueId: sourceIssueId, wakeCommentId: comment!.id } };
     const successor = await heartbeat.wakeup(coderId, opts);
     expect(successor).not.toBeNull();
@@ -3533,7 +3533,7 @@ describeEmbeddedPostgres("issue recovery actions", () => {
     return { ...fixture, action, repair: {
       sourceUpdatedAt: fixture.sourceIssue.updatedAt.toISOString(),
       sourceStatus: fixture.sourceIssue.status, sourceStatusVersion: fixture.sourceIssue.statusVersion,
-      assigneeAgentId: fixture.coderId, actionUpdatedAt: action.updatedAt.toISOString(),
+      assigneeAgentId: fixture.coderId, actionUpdatedAt: new Date(action.updatedAt).toISOString(),
       actionFingerprint: action.fingerprint,
     } };
   }

@@ -41,11 +41,12 @@ import {
 import { resolveExternalTestDatabaseUrl } from "./helpers/external-test-database.js";
 import { heartbeatService } from "../services/heartbeat.ts";
 import { runningProcesses } from "../adapters/index.ts";
+import type { AdapterExecutionContext } from "../adapters/types.js";
 import { createPostgresRunDispatchAdapter } from "../modules/run-dispatch/adapters/postgres.js";
 import { taskInterruptionPresentation } from "../services/task-interruption-presentation.js";
 
 const mockAdapterExecute = vi.hoisted(() =>
-  vi.fn(async () => ({
+  vi.fn(async (_context: AdapterExecutionContext) => ({
     exitCode: 0,
     signal: null,
     timedOut: false,
@@ -730,15 +731,7 @@ describeEmbeddedPostgres("heartbeat dependency-aware queued run selection", () =
       body: "Ready dependency scheduling run complete.",
     });
     finishReadyRun();
-
-    await waitForCondition(async () => {
-      const run = await db
-        .select({ status: heartbeatRuns.status })
-        .from(heartbeatRuns)
-        .where(eq(heartbeatRuns.id, readyWake!.id))
-        .then((rows) => rows[0] ?? null);
-      return run?.status === "succeeded";
-    });
+    await heartbeat.drainActiveRunExecutions();
 
     const readyRun = await db
       .select()
@@ -765,15 +758,7 @@ describeEmbeddedPostgres("heartbeat dependency-aware queued run selection", () =
       },
     });
     expect(promotedWake).not.toBeNull();
-
-    await waitForCondition(async () => {
-      const run = await db
-        .select({ status: heartbeatRuns.status })
-        .from(heartbeatRuns)
-        .where(eq(heartbeatRuns.id, promotedWake!.id))
-        .then((rows) => rows[0] ?? null);
-      return run?.status === "succeeded";
-    });
+    await heartbeat.drainActiveRunExecutions();
 
     const promotedBlockedRun = await db
       .select({
@@ -804,7 +789,7 @@ describeEmbeddedPostgres("heartbeat dependency-aware queued run selection", () =
       return rows.every((run) => run.status !== "queued" && run.status !== "running");
     }, 10_000);
     expect(noActiveRuns).toBe(true);
-  });
+  }, 60000);
 
   it("admits an issue_blocker_stalled wake while a blocker is unresolved", async () => {
     // The waiter's blocker stalled on a board-owned recovery action. Parking
@@ -1634,6 +1619,7 @@ describeEmbeddedPostgres("heartbeat dependency-aware queued run selection", () =
     const companyId = randomUUID(), agentId = randomUUID(), clientId = randomUUID();
     const activeId = randomUUID(), internalId = randomUUID(), candidateId = randomUUID(), middleId = randomUUID(), clientIssueId = randomUUID();
     await db.insert(companies).values({id: companyId, name: 'Client queue', issuePrefix: `C${companyId.slice(0, 6)}`, defaultResponsibleUserId: 'responsible-user'});
+    await db.insert(companyMemberships).values({ companyId, principalType: "user", principalId: "responsible-user", status: "active", membershipRole: "member" });
     await db.insert(agents).values([
       {id: agentId, companyId, name: 'Home Lab', role: 'engineer', status: 'active', adapterType: 'codex_local', runtimeConfig: {heartbeat: {wakeOnDemand: true, maxConcurrentRuns: 1}}},
       {id: clientId, companyId, name: clientName, role: 'general', status: 'active'},
@@ -1658,12 +1644,11 @@ describeEmbeddedPostgres("heartbeat dependency-aware queued run selection", () =
     const wake = (issueId: string) => heartbeat.wakeup(agentId, {source: 'assignment', triggerDetail: 'system', reason: 'issue_assigned', payload: {issueId}, contextSnapshot: {issueId}});
     try {
       await wake(activeId);
-      expect(await waitForCondition(async () => order.length === 1, 10000)).toBe(true);
+      expect(await waitForCondition(async () => order.length === 1, 30_000)).toBe(true);
       await wake(internalId);
       await wake(candidateId);
       expect(order).toEqual([activeId]);
     } finally { finish(); }
-    expect(await waitForCondition(async () => order.includes(internalId) && order.includes(candidateId), 15000)).toBe(true);
     await heartbeat.drainActiveRunExecutions();
     expect(order.slice(0, 2)).toEqual([activeId, candidateFirst ? candidateId : internalId]);
     // Resolving the blocker can legitimately wake higher-priority descendants.

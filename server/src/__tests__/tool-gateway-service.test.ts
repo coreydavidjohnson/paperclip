@@ -2093,7 +2093,7 @@ describeEmbeddedPostgres("tool gateway service", () => {
     await approve();
     const [interaction] = await db.select().from(issueThreadInteractions).where(eq(issueThreadInteractions.id, request.interactionId!));
     expect(interaction).toMatchObject({ status: "accepted", resolvedByAgentId: actor.agentId, resolvedByUserId: null, result: { outcome: "accepted", toolAction: { status: "executed" } } });
-    expect((interaction.result as Record<string, unknown>).chiefRelay).toEqual(actor.chiefRelay);
+    expect(interaction.result).toHaveProperty("chiefRelay", actor.chiefRelay);
     expect(interaction.resolvedByRunId).toBe(chiefRun.id);
     const [audit] = await db.select().from(activityLog).where(eq(activityLog.action, "issue.thread_interaction_accepted"));
     expect(audit).toMatchObject({ actorType: "agent", actorId: actor.agentId, agentId: actor.agentId, runId: chiefRun.id });
@@ -2114,7 +2114,7 @@ describeEmbeddedPostgres("tool gateway service", () => {
     await gateway.declineActionRequest({ companyId: company.id, actionRequestId: request.id, actor, reason: "Not authorized" });
     const [interaction] = await db.select().from(issueThreadInteractions);
     expect(interaction).toMatchObject({ status: "rejected", resolvedByAgentId: actor.agentId, resolvedByUserId: null, result: { outcome: "rejected", reason: "Not authorized" } });
-    expect((interaction.result as Record<string, unknown>).chiefRelay).toEqual(actor.chiefRelay);
+    expect(interaction.result).toHaveProperty("chiefRelay", actor.chiefRelay);
     await gateway.declineActionRequest({ companyId: company.id, actionRequestId: request.id, actor, reason: "Not authorized" });
     await expect(gateway.declineActionRequest({ companyId: company.id, actionRequestId: request.id, actor: { ...actor, chiefRelay: { ...actor.chiefRelay, requestFingerprint: "different-decision" } } })).rejects.toMatchObject({ status: 409 });
     expect(await db.select().from(activityLog).where(eq(activityLog.action, "issue.thread_interaction_rejected"))).toHaveLength(1);
