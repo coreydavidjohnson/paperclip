@@ -52,6 +52,11 @@ packages/grok-acp/bin
 !packages/paperclip-runner/runner/crates/runner-core/tests
 packages/paperclip-runner/runner/crates/runner-core/tests/**
 !packages/paperclip-runner/runner/crates/runner-core/tests/stdio_mcp.rs
+!packages/paperclip-runner/runner/crates/runner-core/tests/native_provider_backend.rs
+!packages/paperclip-runner/scripts/provision-pi-package.test.mjs
+!packages/paperclip-runner/scripts/materialize-antigravity-distribution.test.mjs
+!packages/paperclip-runner/scripts/materialize-cursor-distribution.test.mjs
+!packages/paperclip-runner/scripts/candidate-provider-pack.test.mjs
 
 # UI typecheck imports the canonical native-event boundary fixture.
 !packages/paperclip-runner/test-support
