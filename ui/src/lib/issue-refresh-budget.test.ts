@@ -15,8 +15,8 @@ describe("issue page reconciliation budget", () => {
 });
 
 
-it("routes hide/restore, disconnected polls and socket opens through the shared list budget", () => {
+it("routes hide/restore, disconnected polls, socket opens and resyncs through the shared list budget", () => {
   const source = readFileSync(new URL("../context/LiveUpdatesProvider.tsx", import.meta.url), "utf8");
-  expect(source.match(/reconcileActiveQueries\(queryClient, invalidationBatcher, liveCompanyId\)/g) ?? []).toHaveLength(3);
+  expect(source.match(/reconcileActiveQueries\(queryClient, invalidationBatcher, liveCompanyId[),]/g) ?? []).toHaveLength(4);
   expect(source).not.toContain('queryClient.invalidateQueries({ type: "active" }');
 });
