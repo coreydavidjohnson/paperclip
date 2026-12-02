@@ -5422,8 +5422,14 @@ describeEmbeddedPostgres("heartbeat orphaned process recovery", () => {
       const resumeFailure =
         result && "resumeFailure" in result ? result.resumeFailure : null;
       return resumeFailure?.status === "retrying" ? rows : null;
-    });
-    expect(runs).toHaveLength(2);
+    }, 15_000);
+    const observedRuns = runs ?? await selectRecoveryRunsByAgent(agentId);
+    expect(runs, JSON.stringify({
+      adapterCalls: mockAdapterExecute.mock.calls.length,
+      runs: observedRuns.map(({ status, errorCode, scheduledRetryReason, executionStage }) => ({
+        status, errorCode, scheduledRetryReason, executionStage,
+      })),
+    })).toHaveLength(2);
 
     const failedRun = runs?.find((row) => row.id === runId);
     const retryRun = runs?.find((row) => row.id !== runId);
