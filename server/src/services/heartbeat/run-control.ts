@@ -758,7 +758,7 @@ export function createHeartbeatRunControl(db: Db, dependencies: HeartbeatRunCont
     }
     if (!actorId) return;
     const agent = await getAgent(wake.agentId);
-    if (!agent || agent.companyId !== companyId || (agent.adapterType === "paperclip_runner" && !response?.source.requiresFreshSession)) return;
+    if (!agent || agent.companyId !== companyId || (agent.adapterType === "paperclip_runner" && !interrupted && !response?.source.requiresFreshSession)) return;
     // New runs use indexed identity; historical rows may use either context key.
     // A conflicting context must never override an explicit issue binding.
     const targetIssueCondition = or(eq(heartbeatRuns.issueId, issueId),
