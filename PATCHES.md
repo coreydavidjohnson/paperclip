@@ -18,7 +18,9 @@ unless the gate passed. Upstream test files whose assertions contradict a
 deliberate patch below are not run, and are never edited: `ui/src/api/issues.test.ts`
 (list metadata opt-out), `LiveUpdatesProvider.hook.test.tsx` (scoped socket
 refresh), `WorkspaceFileMarkdownBody.availability.test.tsx` (FileViewer route
-guard) and `useTaskBrowsers.test.ts` (browser polling interval). In
+guard), `useTaskBrowsers.test.ts` (browser polling interval) and
+`packages/db/src/agent-config-read-grants-migration.test.ts` (the PER-1581 patch
+keeps migration 0423 from granting new agent read access). In
 `packages/adapter-utils/src/server-utils.test.ts` only the case "suppresses only
 an exact continuation owner and keeps same-body distinct IDs" is filtered out by
 name (vitest `-t`), because PER-772 deliberately renders those wake comments. Regression notes
