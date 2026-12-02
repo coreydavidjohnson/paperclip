@@ -172,15 +172,18 @@ RUN pnpm check:token-gates
 # Upstream test files whose assertions contradict a deliberate fork patch are not
 # run (PATCHES.md): ui api/issues (list metadata opt-out), LiveUpdatesProvider.hook
 # (scoped refresh), WorkspaceFileMarkdownBody.availability (FileViewer route
-# guard) and useTaskBrowsers (polling interval). Every suite runs and the step
+# guard), useTaskBrowsers (polling interval) and adapter-utils server-utils (wake
+# comments rendering, PER-772). Every suite runs and the step
 # fails at the end, so one image run reports all failures.
 # Embedded PostgreSQL refuses root, so the DB/server suites run as node. Give
-# node only what they write (HOME, TMPDIR and the vite/vitest cache dirs); a
+# node only what they write (HOME, TMPDIR, the vite/vitest cache dirs and the
+# embedded-postgres packages, which link their native libraries in place); a
 # recursive chown of /app copied the whole tree into a new layer (42.5 GB peak).
 RUN mkdir -p /tmp/luma-test-home /tmp/luma-test-tmp \
   && for d in /app /app/server /app/packages/db /app/ui /app/packages/adapter-utils; do mkdir -p "$d/node_modules/.vite" "$d/node_modules/.vite-temp"; \
        chown node:node "$d/node_modules/.vite" "$d/node_modules/.vite-temp"; done \
-  && chown node:node /tmp/luma-test-home /tmp/luma-test-tmp || exit 1; \
+  && chown node:node /tmp/luma-test-home /tmp/luma-test-tmp \
+  && chown -R node:node /app/node_modules/.pnpm/*embedded-postgres* || exit 1; \
   rc=0; \
   pnpm --filter @paperclipai/ui exec vitest run \
     src/components/task-chat/ComposerRunSettingsPicker.test.tsx \
@@ -189,7 +192,6 @@ RUN mkdir -p /tmp/luma-test-home /tmp/luma-test-tmp \
     src/context/LiveUpdatesProvider.test.ts \
     src/lib/query-invalidation-batcher.test.ts \
     src/pages/IssueDetail.test.tsx || rc=1; \
-  pnpm --filter @paperclipai/adapter-utils exec vitest run src/server-utils.test.ts || rc=1; \
   gosu node env HOME=/tmp/luma-test-home TMPDIR=/tmp/luma-test-tmp pnpm --filter @paperclipai/db exec vitest run src/agent-config-read-grants-migration.test.ts || rc=1; \
   gosu node env HOME=/tmp/luma-test-home TMPDIR=/tmp/luma-test-tmp pnpm --filter @paperclipai/server exec vitest run \
     --hookTimeout=120000 --testTimeout=60000 --reporter=verbose \
