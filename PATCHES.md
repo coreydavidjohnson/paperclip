@@ -14,8 +14,12 @@ seconds-long replay of real recorded output, and none exists today. The
 `luma-patch-tests` Dockerfile stage runs `pnpm -r typecheck`,
 `pnpm check:token-gates` and upstream's own tests for the code this fork
 changes. The production stage copies from that stage, so an image cannot exist
-unless the gate passed. Regression notes below that name a fork test describe
-history; those tests no longer exist.
+unless the gate passed. Upstream test files whose assertions contradict a
+deliberate patch below are not run, and are never edited: `ui/src/api/issues.test.ts`
+(list metadata opt-out), `LiveUpdatesProvider.hook.test.tsx` (scoped socket
+refresh), `WorkspaceFileMarkdownBody.availability.test.tsx` (FileViewer route
+guard) and `useTaskBrowsers.test.ts` (browser polling interval). Regression notes
+below that name a fork test describe history; those tests no longer exist.
 
 ## PER-1581 permissions-preserving stable upgrade
 

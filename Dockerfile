@@ -169,21 +169,29 @@ RUN node scripts/check-docker-deps-stage.mjs && node scripts/check-maps.mjs \
 # Keep the measured compiler allowance, one workspace package at a time.
 RUN GOMEMLIMIT=6GiB GOMAXPROCS=2 pnpm -r --workspace-concurrency=1 typecheck
 RUN pnpm check:token-gates
-RUN pnpm --filter @paperclipai/ui exec vitest run \
-    src/api/issues.test.ts \
-    src/components/WorkspaceFileMarkdownBody.availability.test.tsx \
+# Upstream test files whose assertions contradict a deliberate fork patch are not
+# run (PATCHES.md): ui api/issues (list metadata opt-out), LiveUpdatesProvider.hook
+# (scoped refresh), WorkspaceFileMarkdownBody.availability (FileViewer route
+# guard) and useTaskBrowsers (polling interval). Every suite runs and the step
+# fails at the end, so one image run reports all failures.
+# Embedded PostgreSQL refuses root, so the DB/server suites run as node. Give
+# node only what they write (HOME, TMPDIR and the vite/vitest cache dirs); a
+# recursive chown of /app copied the whole tree into a new layer (42.5 GB peak).
+RUN mkdir -p /tmp/luma-test-home /tmp/luma-test-tmp \
+  && for d in /app /app/server /app/packages/db /app/ui /app/packages/adapter-utils; do mkdir -p "$d/node_modules/.vite" "$d/node_modules/.vite-temp"; \
+       chown node:node "$d/node_modules/.vite" "$d/node_modules/.vite-temp"; done \
+  && chown node:node /tmp/luma-test-home /tmp/luma-test-tmp || exit 1; \
+  rc=0; \
+  pnpm --filter @paperclipai/ui exec vitest run \
     src/components/task-chat/ComposerRunSettingsPicker.test.tsx \
     src/components/task-chat/composer-run-settings.test.ts \
     src/context/FileViewerContext.test.ts \
-    src/context/LiveUpdatesProvider.hook.test.tsx \
     src/context/LiveUpdatesProvider.test.ts \
-    src/hooks/useTaskBrowsers.test.ts \
     src/lib/query-invalidation-batcher.test.ts \
-    src/pages/IssueDetail.test.tsx
-RUN pnpm --filter @paperclipai/adapter-utils exec vitest run src/server-utils.test.ts
-RUN mkdir -p /tmp/luma-test-home && chown -R node:node /app /tmp/luma-test-home \
-  && gosu node env HOME=/tmp/luma-test-home pnpm --filter @paperclipai/db exec vitest run src/agent-config-read-grants-migration.test.ts \
-  && gosu node env HOME=/tmp/luma-test-home pnpm --filter @paperclipai/server exec vitest run \
+    src/pages/IssueDetail.test.tsx || rc=1; \
+  pnpm --filter @paperclipai/adapter-utils exec vitest run src/server-utils.test.ts || rc=1; \
+  gosu node env HOME=/tmp/luma-test-home TMPDIR=/tmp/luma-test-tmp pnpm --filter @paperclipai/db exec vitest run src/agent-config-read-grants-migration.test.ts || rc=1; \
+  gosu node env HOME=/tmp/luma-test-home TMPDIR=/tmp/luma-test-tmp pnpm --filter @paperclipai/server exec vitest run \
     --hookTimeout=120000 --testTimeout=60000 --reporter=verbose \
     src/__tests__/activity-service.test.ts \
     src/__tests__/adapter-model-refresh-routes.test.ts \
@@ -254,8 +262,8 @@ RUN mkdir -p /tmp/luma-test-home && chown -R node:node /app /tmp/luma-test-home 
     src/services/native-runtime/confirmation-comment-api.integration.test.ts \
     src/services/native-runtime/native-safe-replacement.test.ts \
     src/services/recovery/provider-failure-classification.test.ts \
-    src/shutdown.test.ts \
-  && chown -R root:root /app
+    src/shutdown.test.ts || rc=1; \
+  echo "LUMA_UPSTREAM_TESTS_RC=$rc"; exit $rc
 
 # Remote OpenCode and ACPX runs require a controller-owned provider pack to
 # verify the sandbox installation or stage matching assets. Ship it in the
