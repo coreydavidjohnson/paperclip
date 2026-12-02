@@ -1,5 +1,5 @@
 import { isTransientDbConnectionError } from "../../database-retry.js";
-import type { createCompletionTiming } from "../completion-timing.js";
+import { createCompletionTiming } from "../completion-timing.js";
 import { preserveQueuedSteeringAcknowledgements } from "../legacy-execution-recovery.js";
 import { preserveAcceptedRunUsageProjectionSql } from "../usage-receipts.js";
 import { isContextCompactionRun } from "../context-compaction.js";
@@ -119,7 +119,8 @@ interface RunCompletionSession {
 }
 
 interface RunCompletionInput {
-  completionTiming: ReturnType<typeof createCompletionTiming>;
+  // Optional so upstream callers without timing still type-check; a silent timer is used instead.
+  completionTiming?: ReturnType<typeof createCompletionTiming>;
   run: Run;
   agent: Agent;
   issueId: string | null;
@@ -438,9 +439,10 @@ export function createHeartbeatRunCompletion(db: Db, dependencies: HeartbeatRunC
   }
 
   async function completeRun(input: CompleteHeartbeatRunInput) {
-    const { completionTiming, run, agent, issueId, issueRef, signal, output, session, readFailureReportSecrets, adapterResult, sessionCodec, taskSessionForRun, sessionCompaction,
+    const { completionTiming: suppliedCompletionTiming, run, agent, issueId, issueRef, signal, output, session, readFailureReportSecrets, adapterResult, sessionCodec, taskSessionForRun, sessionCompaction,
       configFreshnessResultMetadata, runLedgerScope, currentUserRedactionOptions,
       providerTraceCapture, onProviderTraceFinalized, issueContext, onLog } = input;
+    const completionTiming = suppliedCompletionTiming ?? createCompletionTiming(run.id, () => undefined);
     const maySettle = (current: typeof heartbeatRuns.$inferSelect | null) => {
       if (current?.observerEpoch === run.observerEpoch) return true;
       const receipt = parseObject(current?.runnerProfileJson?.externalSettlement);
@@ -1127,8 +1129,9 @@ export function createHeartbeatRunCompletion(db: Db, dependencies: HeartbeatRunC
   }
 
   async function failRun(input: FailHeartbeatRunInput) {
-    const { completionTiming, run, agent, issueId, issueRef, signal, output, session, readFailureReportSecrets, runId, err, identityRedactor, requiredWorkspaceRestoreEvidence,
+    const { completionTiming: suppliedCompletionTiming, run, agent, issueId, issueRef, signal, output, session, readFailureReportSecrets, runId, err, identityRedactor, requiredWorkspaceRestoreEvidence,
       legacyAdapterEntered, goalCheckpointSession, previousSessionDisplayId, taskSession } = input;
+    const completionTiming = suppliedCompletionTiming ?? createCompletionTiming(run.id, () => undefined);
     if ((await getRun(run.id))?.observerEpoch !== run.observerEpoch) return;
     const { runtimeForAdapter, previousSessionParams, taskKey, configuredModel, sessionConfigMetadata } = session;
     const { handle, outputProgressState, flushOutputProgress } = output;

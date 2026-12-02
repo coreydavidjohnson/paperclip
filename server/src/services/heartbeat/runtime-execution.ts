@@ -1,4 +1,4 @@
-import type { createCompletionTiming } from "../completion-timing.js";
+import { createCompletionTiming } from "../completion-timing.js";
 import { externalObserverCondition, persistExternalRunDispatchDeadline, persistExternalRunHandle, recordExternalRunProgress } from "./external-run-state.js";
 import { readClaimedNativeStopRecovery } from "../native-runtime/native-cancellation-request.js";
 import { readContextCompactionRequest } from "../context-compaction.js";
@@ -171,7 +171,8 @@ export interface HeartbeatRuntimeExecutionInput {
     releaseInstructionCopy: () => Promise<void>;
   };
   trace: {
-    completionTiming: ReturnType<typeof createCompletionTiming>;
+    // Optional so upstream callers without timing still type-check; a silent timer is used instead.
+    completionTiming?: ReturnType<typeof createCompletionTiming>;
     providerTraceCapture: { path: string } | null;
     nativeRunnerPreparationSpans: NonNullable<NativeSessionInput["preparationSpans"]>;
     attestedQuestionResponseAtMs: Parameters<typeof buildNativeWakeIngressSpan>[0]["attestedQuestionResponseAtMs"];
@@ -251,7 +252,8 @@ export async function executeHeartbeatRuntime(db: Db, input: HeartbeatRuntimeExe
   const { runtimeConfig, resolvedConfig, resolvedInstanceSettings, configuredTaskEnvironment, adapterEnv, agentIdentity, observability, managedAiRuntime, runtimeEnv, useHostGitHub, githubSelection } = input.config;
   const { runtimeSessionParamsForAdapter, configuredModel, sessionConfigMetadata, goalCheckpointSession } = input.session;
   const { nativeInstructionWorkingCopy, collectStoppedInstructions, nativeInstructionReservation, releaseInstructionCopy } = input.instructions;
-  const { completionTiming, providerTraceCapture, nativeRunnerPreparationSpans, attestedQuestionResponseAtMs, attemptStartedAtMs, environmentAcquireStartedAtMs, environmentRealizeEndedAtMs } = input.trace;
+  const { completionTiming: suppliedCompletionTiming, providerTraceCapture, nativeRunnerPreparationSpans, attestedQuestionResponseAtMs, attemptStartedAtMs, environmentAcquireStartedAtMs, environmentRealizeEndedAtMs } = input.trace;
+  const completionTiming = suppliedCompletionTiming ?? createCompletionTiming(run.id, () => undefined);
   const { executionControl, executionPhaseContext, dispatchResolvedInteractionContinuationWithAtomicGate } = input.control;
   const dispatchWithTiming: HeartbeatRuntimeExecutionInput["control"]["dispatchResolvedInteractionContinuationWithAtomicGate"] = dispatch => {
     const providerDispatch = AsyncLocalStorage.bind(dispatch);
