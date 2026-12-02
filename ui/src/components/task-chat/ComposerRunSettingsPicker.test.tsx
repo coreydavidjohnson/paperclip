@@ -11,7 +11,6 @@ import { ComposerRunSettingsPicker } from "./ComposerRunSettingsPicker";
 import type { ComposerRunSettings } from "./composer-run-settings";
 import { getLastComposerEffort, rememberComposerEffort } from "@/lib/recent-composer-effort";
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
-import type { ComposerRunSettings } from "./composer-run-settings";
 
 const agent = {
   id: "a1", companyId: "company-1", name: "Clippy",

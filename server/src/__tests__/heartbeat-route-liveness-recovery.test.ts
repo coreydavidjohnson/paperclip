@@ -3,7 +3,7 @@ import request from "supertest";
 import { issueRoutes } from "../routes/issues.js";
 import { approvalRoutes } from "../routes/approvals.js";
 import { errorHandler } from "../middleware/index.js";
-import { agents, companies, createDb, heartbeatRuns, issues, agentWakeupRequests, runLivenessOutbox, approvals, issueApprovals, issueThreadInteractions, issueRelations, issueRecoveryActions, issueComments, budgetPolicies, costEvents, projects } from "@paperclipai/db";
+import { agents, authUsers, companies, companyMemberships, createDb, heartbeatRuns, issues, agentWakeupRequests, runLivenessOutbox, approvals, issueApprovals, issueThreadInteractions, issueRelations, issueRecoveryActions, issueComments, budgetPolicies, costEvents, projects } from "@paperclipai/db";
 import { eq, sql } from "drizzle-orm";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { getEmbeddedPostgresTestSupport, startEmbeddedPostgresTestDatabase } from "./helpers/embedded-postgres.js";
@@ -16,13 +16,19 @@ const support = await getEmbeddedPostgresTestSupport(); console.log("POSTGRES_SU
 if (!support.supported) throw new Error(`Embedded PostgreSQL required: ${JSON.stringify(support)}`);
 describe("route liveness recovery", () => {
  let db: ReturnType<typeof createDb>, temp: Awaited<ReturnType<typeof startEmbeddedPostgresTestDatabase>>, heartbeat: ReturnType<typeof heartbeatService>;
- beforeAll(async () => { temp = await startEmbeddedPostgresTestDatabase("route-liveness-"); db = createDb(temp.connectionString); heartbeat = heartbeatService(db); }, 120000);
+ beforeAll(async () => {
+  temp = await startEmbeddedPostgresTestDatabase("route-liveness-");
+  db = createDb(temp.connectionString);
+  heartbeat = heartbeatService(db);
+  await db.insert(authUsers).values({ id: "board-user", name: "Test board", email: "board@example.test", createdAt: new Date(), updatedAt: new Date() });
+ }, 120000);
  afterAll(async () => { await heartbeat?.drainActiveRunExecutions(); await db?.$client.end({ timeout: 0 }); await temp?.cleanup(); });
  async function fixture() {
   const {getServerAdapter}=await import("../adapters/index.js");
   vi.mocked(getServerAdapter).mockReset().mockReturnValue({type:"test_external",execute,observeRun:observe,probeRun:probe} as never);
   execute.mockReset(); observe.mockReset(); probe.mockReset();
   const [company] = await db.insert(companies).values({ name: "Observer", issuePrefix: crypto.randomUUID().slice(0, 8) }).returning();
+  await db.insert(companyMemberships).values({ companyId: company.id, principalType: "user", principalId: "board-user", status: "active", membershipRole: "owner" });
   const [agent] = await db.insert(agents).values({ companyId: company.id, name: "Observer", adapterType: "test_external", status: "running" }).returning();
   return (await db.insert(heartbeatRuns).values({ companyId: company.id, agentId: agent.id, runtimeMode: "legacy", status: "running", runnerProfileJson: { externalObservation: { adapterType: "test_external", config: {} } }, startedAt: new Date(Date.now()-3600000), externalRunHandle: { sessionId: "existing", turnRef: "turn", dispatch: "accepted" } }).returning())[0];
  }
