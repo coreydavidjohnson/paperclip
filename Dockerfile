@@ -172,8 +172,9 @@ RUN pnpm check:token-gates
 # Upstream test files whose assertions contradict a deliberate fork patch are not
 # run (PATCHES.md): ui api/issues (list metadata opt-out), LiveUpdatesProvider.hook
 # (scoped refresh), WorkspaceFileMarkdownBody.availability (FileViewer route
-# guard), useTaskBrowsers (polling interval) and adapter-utils server-utils (wake
-# comments rendering, PER-772). Every suite runs and the step
+# guard) and useTaskBrowsers (polling interval). One adapter-utils server-utils
+# case is filtered out by name: "suppresses only an exact continuation owner"
+# (PER-772 wake comment rendering). Every suite runs and the step
 # fails at the end, so one image run reports all failures.
 # Embedded PostgreSQL refuses root, so the DB/server suites run as node. Give
 # node only what they write (HOME, TMPDIR, the vite/vitest cache dirs and the
@@ -192,6 +193,8 @@ RUN mkdir -p /tmp/luma-test-home /tmp/luma-test-tmp \
     src/context/LiveUpdatesProvider.test.ts \
     src/lib/query-invalidation-batcher.test.ts \
     src/pages/IssueDetail.test.tsx || rc=1; \
+  pnpm --filter @paperclipai/adapter-utils exec vitest run src/server-utils.test.ts \
+    -t '^(?!.*suppresses only an exact continuation owner and keeps same-body distinct IDs)' || rc=1; \
   gosu node env HOME=/tmp/luma-test-home TMPDIR=/tmp/luma-test-tmp pnpm --filter @paperclipai/db exec vitest run src/agent-config-read-grants-migration.test.ts || rc=1; \
   gosu node env HOME=/tmp/luma-test-home TMPDIR=/tmp/luma-test-tmp pnpm --filter @paperclipai/server exec vitest run \
     --hookTimeout=120000 --testTimeout=60000 --reporter=verbose \

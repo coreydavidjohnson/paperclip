@@ -18,8 +18,10 @@ unless the gate passed. Upstream test files whose assertions contradict a
 deliberate patch below are not run, and are never edited: `ui/src/api/issues.test.ts`
 (list metadata opt-out), `LiveUpdatesProvider.hook.test.tsx` (scoped socket
 refresh), `WorkspaceFileMarkdownBody.availability.test.tsx` (FileViewer route
-guard), `useTaskBrowsers.test.ts` (browser polling interval) and
-`packages/adapter-utils/src/server-utils.test.ts` (PER-772 wake comment rendering). Regression notes
+guard) and `useTaskBrowsers.test.ts` (browser polling interval). In
+`packages/adapter-utils/src/server-utils.test.ts` only the case "suppresses only
+an exact continuation owner and keeps same-body distinct IDs" is filtered out by
+name (vitest `-t`), because PER-772 deliberately renders those wake comments. Regression notes
 below that name a fork test describe history; those tests no longer exist.
 
 ## PER-1581 permissions-preserving stable upgrade
