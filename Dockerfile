@@ -160,141 +160,101 @@ RUN pnpm --filter @paperclipai/server build:runtime \
   && test -f server/dist-runtime/index.mjs || (echo "ERROR: server runtime bundle missing" && exit 1)
 RUN rm -rf packages/paperclip-runner/runner/target
 
-# Luma fork gate (PATCHES.md): every carried patch's regression suite and the
-# full workspace typecheck must pass before the production image is assembled.
+# Luma fork gate (PATCHES.md, 2026-12-02 no-new-tests rule): the full workspace
+# typecheck plus upstream's own shipped tests for the code this fork carries,
+# unmodified from the upstream release. The fork adds no tests of its own.
 FROM build AS luma-patch-tests
-RUN node scripts/check-docker-deps-stage.mjs && node scripts/check-maps.mjs && node --test scripts/pnpm-resource-budget.test.mjs packages/paperclip-runner/scripts/materialize-cursor-distribution.test.mjs packages/paperclip-runner/scripts/candidate-provider-pack.test.mjs
+RUN node scripts/check-docker-deps-stage.mjs && node scripts/check-maps.mjs \
+  && node --test packages/paperclip-runner/scripts/candidate-provider-pack.test.mjs packages/paperclip-runner/scripts/materialize-cursor-distribution.test.mjs
 # Keep the measured compiler allowance, one workspace package at a time.
 RUN GOMEMLIMIT=6GiB GOMAXPROCS=2 pnpm -r --workspace-concurrency=1 typecheck
 RUN pnpm check:token-gates
-RUN node --experimental-strip-types --test scripts/test-chat-approval-proof.mjs
-# Retained production checks use the same Node 24 runtime as the image.
-RUN node --experimental-vm-modules --test scripts/comment-read-receipts.test.mjs \
-    scripts/health-readiness.test.mjs scripts/managed-compression-block.test.mjs \
-    scripts/continuation-budget.test.mjs \
-    server/test/completion-timing.node.ts server/test/completion-timing-semantic.node.cjs
 RUN pnpm --filter @paperclipai/ui exec vitest run \
-    src/components/task-chat/composer-run-settings.test.ts \
-    src/components/task-chat/ComposerRunSettingsPicker.test.tsx \
-    src/context/FileViewerContext.test.ts \
     src/api/issues.test.ts \
-    src/lib/query-invalidation-batcher.test.ts \
-    src/lib/issue-refresh-budget.test.ts \
-    src/context/LiveUpdatesProvider.test.ts \
+    src/components/WorkspaceFileMarkdownBody.availability.test.tsx \
+    src/components/task-chat/ComposerRunSettingsPicker.test.tsx \
+    src/components/task-chat/composer-run-settings.test.ts \
+    src/context/FileViewerContext.test.ts \
     src/context/LiveUpdatesProvider.hook.test.tsx \
-    src/pages/IssueDetail.test.tsx \
+    src/context/LiveUpdatesProvider.test.ts \
     src/hooks/useTaskBrowsers.test.ts \
-    src/components/WorkspaceFileMarkdownBody.availability.test.tsx
+    src/lib/query-invalidation-batcher.test.ts \
+    src/pages/IssueDetail.test.tsx
 RUN pnpm --filter @paperclipai/adapter-utils exec vitest run src/server-utils.test.ts
 RUN mkdir -p /tmp/luma-test-home && chown -R node:node /app /tmp/luma-test-home \
+  && gosu node env HOME=/tmp/luma-test-home pnpm --filter @paperclipai/db exec vitest run src/agent-config-read-grants-migration.test.ts \
   && gosu node env HOME=/tmp/luma-test-home pnpm --filter @paperclipai/server exec vitest run \
-    --hookTimeout=120000 --testTimeout=60000 --reporter=verbose --bail=1 \
-    src/controller-drain.test.ts \
-    src/__tests__/db-errors.test.ts \
-    src/__tests__/heartbeat-queued-run-claim-isolation.test.ts \
-    src/__tests__/routines-service.test.ts \
-    src/__tests__/routine-status-reconciliation.test.ts \
-    src/__tests__/health-readiness-db.test.ts \
-    src/__tests__/live-events-readiness-db.test.ts \
-    src/__tests__/issue-interactions-read-only-contract.test.ts \
-    src/__tests__/chat-approval.test.ts \
-    src/__tests__/chief-relay.test.ts \
-    src/__tests__/chief-relay-types.test.ts \
-    src/__tests__/chief-relay-secret-proposals.test.ts \
-    src/__tests__/approval-relay-records.test.ts \
-    src/__tests__/budgets-service.test.ts \
-    src/__tests__/tool-access-policy-service.test.ts \
-    src/__tests__/approval-routes-idempotency.test.ts \
-    src/__tests__/decisions-service.test.ts \
-    src/__tests__/decision-wakeup.test.ts \
-    src/__tests__/issue-thread-interaction-routes.test.ts \
-    src/services/issue-thread-interaction-resolution.test.ts \
-    src/modules/agent-lifecycle/__tests__/lifecycle.test.ts \
-    src/__tests__/confirmation-comment-resolution.test.ts \
+    --hookTimeout=120000 --testTimeout=60000 --reporter=verbose \
+    src/__tests__/activity-service.test.ts \
+    src/__tests__/adapter-model-refresh-routes.test.ts \
     src/__tests__/agent-commentary.integration.test.ts \
+    src/__tests__/agent-default-configure-grants.test.ts \
+    src/__tests__/approval-routes-idempotency.test.ts \
+    src/__tests__/attention-service.test.ts \
+    src/__tests__/authorization-service.test.ts \
+    src/__tests__/better-auth-credential-signup.integration.test.ts \
+    src/__tests__/budgets-service.test.ts \
+    src/__tests__/commentary-permission-migration.test.ts \
+    src/__tests__/company-skills-routes.test.ts \
+    src/__tests__/company-skills-service.test.ts \
+    src/__tests__/confirmation-comment-resolution.test.ts \
+    src/__tests__/dashboard-service.test.ts \
+    src/__tests__/db-errors.test.ts \
     src/__tests__/decision-effect-recovery-work.test.ts \
     src/__tests__/decision-expiry-work.test.ts \
-    src/shutdown.test.ts \
-    src/__tests__/better-auth-credential-signup.integration.test.ts \
-    src/__tests__/heartbeat-wake-pool-starvation.test.ts \
-    src/services/heartbeat/queue.test.ts \
-    src/services/heartbeat/external-run-state.test.ts \
-    src/services/heartbeat/external-run-state.runtime.test.ts \
-    src/services/heartbeat/external-run-liveness.test.ts \
-    src/__tests__/heartbeat-external-liveness-db.test.ts \
-    src/__tests__/heartbeat-confirmed-stop-db.test.ts \
-    src/__tests__/heartbeat-confirmed-stop-integration.test.ts \
-    src/__tests__/heartbeat-external-observer-integration.test.ts \
-    src/__tests__/heartbeat-route-liveness-recovery.test.ts \
-    src/__tests__/heartbeat-stop-owner-liveness-recovery.test.ts \
-    src/__tests__/heartbeat-superseded-liveness-recovery.test.ts \
-    src/__tests__/heartbeat-stale-liveness-recovery.test.ts \
-    src/services/heartbeat/run-completion.test.ts \
-    src/services/heartbeat/run-lifecycle.test.ts \
-    src/services/legacy-controller-lease.test.ts \
-    src/services/legacy-execution-recovery.test.ts \
-    src/__tests__/legacy-released-failure.test.ts \
-    src/__tests__/isolated-source-lock-keepalive.test.ts \
-    src/__tests__/heartbeat-long-setup.test.ts \
-    src/services/heartbeat/preparation-slow-phase.test.ts \
-    src/services/heartbeat/runtime-execution.test.ts \
-    src/__tests__/heartbeat-run-output.test.ts \
-    src/__tests__/heartbeat-stranded-wakes-db.test.ts \
-    src/__tests__/heartbeat-process-recovery.test.ts \
-    src/__tests__/live-events-transport.test.ts \
-    src/__tests__/live-events-ws.test.ts \
-    src/__tests__/home-lab-delegation.test.ts \
-    src/__tests__/home-lab-delegation-db.test.ts \
-    src/__tests__/issue-assignee-invokability-routes.test.ts \
-    src/__tests__/run-history-query.test.ts \
-    src/__tests__/run-history-query-db.test.ts \
-    src/__tests__/activity-service.test.ts \
-    src/__tests__/heartbeat-list.test.ts \
-    src/__tests__/attention-service.test.ts \
-    src/__tests__/issue-blocker-attention.test.ts \
-    src/__tests__/issue-review-attention.test.ts \
     src/__tests__/decision-queues-routes.test.ts \
-    src/__tests__/authorization-service.test.ts \
     src/__tests__/decision-retention-service.test.ts \
-    src/__tests__/recovery-run-query-db.test.ts \
-    src/__tests__/issue-recovery-actions.test.ts \
-    src/__tests__/heartbeat-session-preparation.test.ts \
-    src/services/explicit-native-continuation.test.ts \
-    src/services/execution-continuation.test.ts \
-    src/services/continuation-budget.test.ts \
-    src/services/heartbeat/retries.test.ts \
-    src/modules/run-dispatch/domain/policy.test.ts \
-    src/modules/run-dispatch/adapters/postgres.test.ts \
-    src/__tests__/issue-list-metadata-routes.test.ts \
-    src/__tests__/private-json-etag.test.ts \
-    src/lib/async-ttl-cache.test.ts \
-    src/services/company-skills-cache.test.ts \
-    src/__tests__/company-skills-routes.test.ts \
-    src/__tests__/adapter-model-refresh-routes.test.ts \
-    src/__tests__/attention-failure-history-db.test.ts \
-    src/__tests__/company-skills-service.test.ts \
-    src/__tests__/dashboard-service.test.ts \
+    src/__tests__/decision-wakeup.test.ts \
+    src/__tests__/decisions-service.test.ts \
     src/__tests__/heartbeat-context-summary.test.ts \
     src/__tests__/heartbeat-dependency-scheduling.test.ts \
     src/__tests__/heartbeat-direct-adapter-native-isolation.test.ts \
+    src/__tests__/heartbeat-list.test.ts \
+    src/__tests__/heartbeat-process-recovery.test.ts \
+    src/__tests__/heartbeat-queued-run-claim-isolation.test.ts \
+    src/__tests__/heartbeat-run-output.test.ts \
+    src/__tests__/heartbeat-session-preparation.test.ts \
     src/__tests__/heartbeat-stale-queue-invalidation.test.ts \
+    src/__tests__/helpers/route-test-harness.ts \
+    src/__tests__/invite-accept-existing-member.test.ts \
+    src/__tests__/invite-join-grants.test.ts \
     src/__tests__/issue-agent-mutation-ownership-routes.test.ts \
-    src/__tests__/issue-agent-project.test.ts \
-    src/__tests__/issue-comment-attribution-db.test.ts \
-    src/__tests__/issue-comment-attribution-query.test.ts \
+    src/__tests__/issue-assignee-invokability-routes.test.ts \
+    src/__tests__/issue-blocker-attention.test.ts \
     src/__tests__/issue-comment-redaction.test.ts \
-    src/__tests__/issue-queued-comments-routes.test.ts \
-    src/__tests__/issue-thread-interactions-service.test.ts \
-    src/__tests__/api-metrics.test.ts \
     src/__tests__/issue-comment-reopen-routes.test.ts \
+    src/__tests__/issue-queued-comments-routes.test.ts \
+    src/__tests__/issue-recovery-actions.test.ts \
+    src/__tests__/issue-review-attention.test.ts \
+    src/__tests__/issue-thread-interaction-routes.test.ts \
+    src/__tests__/issue-thread-interactions-service.test.ts \
     src/__tests__/legacy-continuation-authority.test.ts \
-    src/__tests__/legacy-repair-suppressed.test.ts \
-    src/__tests__/run-context-keys-db.test.ts \
+    src/__tests__/live-events-ws.test.ts \
+    src/__tests__/private-json-etag.test.ts \
+    src/__tests__/routine-status-reconciliation.test.ts \
+    src/__tests__/routines-service.test.ts \
+    src/__tests__/tool-access-policy-service.test.ts \
+    src/__tests__/tool-gateway-service.test.ts \
+    src/modules/agent-lifecycle/__tests__/lifecycle.test.ts \
+    src/modules/run-dispatch/adapters/postgres.test.ts \
+    src/modules/run-dispatch/domain/policy.test.ts \
+    src/modules/wake-queue/adapters/postgres.test.ts \
+    src/realtime/live-event-delivery.test.ts \
     src/services/conversation-continuation.test.ts \
+    src/services/execution-continuation.test.ts \
+    src/services/explicit-native-continuation.test.ts \
+    src/services/heartbeat/queue.test.ts \
+    src/services/heartbeat/retries.test.ts \
+    src/services/heartbeat/run-completion.test.ts \
+    src/services/heartbeat/run-lifecycle.test.ts \
+    src/services/heartbeat/runtime-execution.test.ts \
+    src/services/issue-thread-interaction-resolution.test.ts \
+    src/services/legacy-controller-lease.test.ts \
+    src/services/legacy-execution-recovery.test.ts \
+    src/services/native-runtime/confirmation-comment-api.integration.test.ts \
     src/services/native-runtime/native-safe-replacement.test.ts \
-  && gosu node env HOME=/tmp/luma-test-home pnpm --filter @paperclipai/server exec vitest run \
-    --hookTimeout=120000 --testTimeout=60000 --reporter=verbose --bail=1 \
-    src/__tests__/tool-gateway-service.test.ts -t 'Chief relay' \
+    src/services/recovery/provider-failure-classification.test.ts \
+    src/shutdown.test.ts \
   && chown -R root:root /app
 
 # Remote OpenCode and ACPX runs require a controller-owned provider pack to

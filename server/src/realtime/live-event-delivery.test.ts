@@ -41,17 +41,6 @@ it("filters full transcripts before authorization while keeping bounded authoriz
   expect(original.payload.chunk).toBe("output");
   f.delivery.dispose();
 });
-it("checks the original event type and issue binding before projecting activity", async () => {
-  const f = fixture(vi.fn(async (value: LiveEvent) => value.payload.issueId === "restricted-issue" ? null : value));
-  f.subscribe([]);
-  const source = event();
-  f.delivery.enqueue({ ...source, payload: { ...source.payload, issueId: "restricted-issue" } });
-  await settle();
-  expect(f.authorize).toHaveBeenCalledWith(expect.objectContaining({ type: "heartbeat.run.log",
-    payload: expect.objectContaining({ issueId: "restricted-issue", runId: "run-1" }) }));
-  expect(f.frames.some(frame => frame.type === "heartbeat.run.activity")).toBe(false);
-  f.delivery.dispose();
-});
 it("reauthorizes each interested delivery and rechecks interests after an asynchronous permission lookup", async () => {
   let release!: (event: LiveEvent) => void;
   const f = fixture(vi.fn(() => new Promise<LiveEvent>(resolve => { release = resolve; })));

@@ -9,7 +9,7 @@ const support = await getEmbeddedPostgresTestSupport();
 const migrationFile = "0423_agent_config_read_defaults.sql";
 
 (support.supported ? describe : describe.skip)("agent configuration read default migration", () => {
-  it("preserves existing agent grants and scopes without backfilling configuration reads", async () => {
+  it("adds only read access to existing standard agents and preserves restrictions and later revocation", async () => {
     const database = await startEmbeddedPostgresTestDatabase("agent-config-read-defaults-");
     const sql = postgres(database.connectionString, { max: 1, onnotice: () => {} });
     try {
@@ -69,12 +69,18 @@ const migrationFile = "0423_agent_config_read_defaults.sql";
       await applyPendingMigrations(database.connectionString);
 
       const after = await sql`SELECT principal_id, permission_key, scope FROM principal_permission_grants ORDER BY principal_id, permission_key`;
-      expect(after).toEqual(before);
+      const added = after.filter(row => !before.some(previous => previous.principal_id === row.principal_id && previous.permission_key === row.permission_key));
+      expect(added).toEqual(expect.arrayContaining(["Legacy", "Paused", "Pausing", "Resuming", "Configured"].map(name => ({
+        principal_id: ids.get(name), permission_key: "agents:read", scope: null,
+      }))));
+      expect(added).toHaveLength(5);
+      expect(after.filter(row => row.permission_key !== "agents:read")).toEqual(before.filter(row => row.permission_key !== "agents:read"));
       expect(after.find(row => row.principal_id === ids.get("Scoped read"))).toMatchObject({ scope });
       const audit = await sql`SELECT entity_id, details FROM activity_log WHERE actor_id = 'migration:agent-config-read-defaults'`;
-      expect(audit).toHaveLength(0);
+      expect(audit).toHaveLength(5);
+      expect(audit.every(row => row.details.added.length === 1 && row.details.added[0] === "agents:read")).toBe(true);
       await sql.unsafe(content);
-      expect(await sql`SELECT id FROM activity_log WHERE actor_id = 'migration:agent-config-read-defaults'`).toHaveLength(0);
+      expect(await sql`SELECT id FROM activity_log WHERE actor_id = 'migration:agent-config-read-defaults'`).toHaveLength(5);
 
       await sql`DELETE FROM principal_permission_grants WHERE principal_id = ${ids.get("Legacy")!} AND permission_key = 'agents:read'`;
       await applyPendingMigrations(database.connectionString);

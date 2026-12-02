@@ -179,9 +179,9 @@ describe("issue-thread interaction resolver audience", () => {
       interaction({ effectiveResolverPolicy: "human_only", effectiveResolverPolicySource: "requested",
         resolverPolicyProvenance: "explicit", ...overrides });
 
-    it("does not turn a verified reply into authority to resolve a human-only card", () => {
+    it("allows a verified reply on a card whose creator requested human_only", () => {
       expect(evaluateIssueThreadInteractionResolverAudience({ actor: relay, interaction: humanOnly() }))
-        .toMatchObject({ allowed: false, effectiveResolverPolicy: "human_only", code: "interaction_human_only" });
+        .toMatchObject({ allowed: true, effectiveResolverPolicy: "human_only", reason: "allow_relayed_human" });
     });
 
     it.each([

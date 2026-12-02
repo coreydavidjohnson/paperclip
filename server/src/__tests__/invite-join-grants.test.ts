@@ -79,6 +79,7 @@ describe("human invite roles", () => {
       { permissionKey: "tools:manage_runtime", scope: null },
       { permissionKey: "tools:use", scope: null },
       { permissionKey: "tools:admin", scope: null },
+      { permissionKey: "commentary:view", scope: null },
     ]);
   });
 
@@ -95,6 +96,7 @@ describe("human invite roles", () => {
       { permissionKey: "tools:manage_runtime", scope: null },
       { permissionKey: "tools:use", scope: null },
       { permissionKey: "tools:admin", scope: null },
+      { permissionKey: "commentary:view", scope: null },
     ]);
   });
 
@@ -113,11 +115,14 @@ describe("human invite roles", () => {
       { permissionKey: "tools:admin", scope: null },
       { permissionKey: "tools:view_audit", scope: null },
       { permissionKey: "audit:view_agent_actions", scope: null },
+      { permissionKey: "commentary:view", scope: null },
     ]);
   });
 
-  it("does not grant commentary or agent audit access by default to viewers", () => {
-    expect(grantsForHumanRole("viewer")).toEqual([]);
+  it("lets viewers read commentary without granting agent audit access", () => {
+    expect(grantsForHumanRole("viewer")).toEqual([
+      { permissionKey: "commentary:view", scope: null },
+    ]);
     expect(humanJoinGrantsFromDefaults(null, "viewer")).toEqual(grantsForHumanRole("viewer"));
   });
 
@@ -140,8 +145,8 @@ describe("human invite roles", () => {
     expect(humanJoinGrantsFromDefaults(null, "operator")).toEqual(grantsForHumanRole("operator"));
   });
 
-  it.each(["owner", "admin", "operator", "viewer"] as const)("preserves the saved pre-upgrade %s invite grants", (role) => {
-    const legacyGrants = grantsForHumanRole(role);
+  it.each(["owner", "admin", "operator", "viewer"] as const)("adds commentary access to saved pre-upgrade %s invite grants", (role) => {
+    const legacyGrants = grantsForHumanRole(role).filter((grant) => grant.permissionKey !== "commentary:view");
     expect(humanJoinGrantsFromDefaults({ human: { role, grants: legacyGrants } }, role)).toEqual(grantsForHumanRole(role));
   });
 
@@ -150,7 +155,7 @@ describe("human invite roles", () => {
     expect(humanJoinGrantsFromDefaults({ human: { grants } }, "operator")).toEqual(grants);
   });
 
-  it("preserves explicit human invite scopes without granting commentary access", () => {
+  it("preserves explicit human invite scopes and adds the commentary default", () => {
     expect(
       humanJoinGrantsFromDefaults(
         {
@@ -170,6 +175,7 @@ describe("human invite roles", () => {
         permissionKey: "users:invite",
         scope: { companyId: "company-1" },
       },
+      { permissionKey: "commentary:view", scope: null },
     ]);
   });
 });

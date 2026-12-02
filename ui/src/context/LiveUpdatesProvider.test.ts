@@ -100,20 +100,6 @@ describe("LiveUpdatesProvider issue invalidation", () => {
     expect(invalidate).toHaveBeenCalledWith({ queryKey: queryKeys.resourceMemberships.mine("company-1") });
     client.clear();
   });
-  it("refreshes the visible queued-comment state when an external run receives comments", () => {
-    const client = new QueryClient();
-    client.setQueryData(queryKeys.issues.detail("issue-1"), { id: "issue-1", companyId: "company-1", identifier: "PAP-1" });
-    const invalidate = vi.spyOn(client, "invalidateQueries");
-    __liveUpdatesTestUtils.invalidateActivityQueries(client, "company-1", {
-      entityType: "issue", entityId: "issue-1", actorType: "agent", actorId: "agent-1",
-      action: "issue.queued_comments_delivered",
-    }, { userId: "user-1", agentId: null }, { pathname: "/PAP/issues/PAP-1", isForegrounded: true });
-    expect(invalidate).toHaveBeenCalledWith({ queryKey: queryKeys.issues.queuedComments("issue-1") });
-    expect(invalidate).toHaveBeenCalledWith({ queryKey: queryKeys.issues.queuedComments("PAP-1") });
-    expect(invalidate).toHaveBeenCalledWith({ queryKey: queryKeys.issues.activity("issue-1") });
-    expect(invalidate).toHaveBeenCalledWith({ queryKey: queryKeys.issues.activity("PAP-1") });
-    client.clear();
-  });
 
   it.each([
     ["chat-1", "issue.comment_added", "agent", "agent-1", true],
@@ -2150,23 +2136,5 @@ describe("activity toast attribution", () => {
     const toast = build(new QueryClient(), "company", { ...payload, actorType: "system", actorName: undefined }, { userId: "user-1", agentId: null });
     expect(toast?.title).toBe("System created PAP-1234");
     expect(toast?.actor).toBeUndefined();
-  });
-});
-
-describe("global UI hints", () => {
-  it("refreshes plugins without leaking company events or dispatching global hints to company components", () => {
-    const client = new QueryClient();
-    const invalidate = vi.spyOn(client, "invalidateQueries");
-    const event = { id: 1, companyId: "*", type: "plugin.ui.updated" as const, createdAt: new Date().toISOString(), payload: {} };
-    const gate = { cooldownHits: new Map(), suppressUntil: 0, observedRunOutcomes: new Set<string>() };
-    const handler = vi.fn();
-    __liveUpdatesTestUtils.handleLiveEvent(client, "a", "/", event, vi.fn(), gate, { userId: null, agentId: null });
-    expect(invalidate).toHaveBeenCalledWith({ queryKey: queryKeys.plugins.all });
-    __liveUpdatesTestUtils.dispatchLiveEventToSubscribers(new Set([handler]), "a", event);
-    expect(handler).not.toHaveBeenCalled();
-    invalidate.mockClear();
-    __liveUpdatesTestUtils.handleLiveEvent(client, "a", "/", { ...event, companyId: "b", type: "activity.logged" }, vi.fn(), gate, { userId: null, agentId: null });
-    expect(invalidate).not.toHaveBeenCalled();
-    client.clear();
   });
 });

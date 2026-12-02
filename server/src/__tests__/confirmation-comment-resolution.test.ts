@@ -232,6 +232,8 @@ const support = await getEmbeddedPostgresTestSupport();
     expect((await readCard(f.card.id)).status).toBe("pending");
     expect(await audit(f.issueId)).toHaveLength(0);
   });
+  // A card the agent itself requested as human_only records the bound user's
+  // verified latest reply. Every other human-only source still needs the card.
   async function seedHumanOnly(binding: "conversation" | "run" | "unbound" = "conversation") {
     const f = await seed(false, binding === "conversation");
     await db.update(issueThreadInteractions).set({ effectiveResolverPolicy: "human_only", requestedResolverPolicy: "human_only",
@@ -239,11 +241,14 @@ const support = await getEmbeddedPostgresTestSupport();
     if (binding === "run") await db.update(heartbeatRuns).set({ responsibleUserId: "operator" }).where(eq(heartbeatRuns.id, f.runId));
     return f;
   }
-  it.each(["conversation", "run"] as const)("keeps a human-only card pending after the bound %s user's verified reply", async binding => {
+  it.each(["conversation", "run"] as const)("relays the %s user's verified reply to a self-requested human-only card", async binding => {
     const f = await seedHumanOnly(binding);
-    await expect(resolveConfirmationFromComment(db, f.args)).rejects.toThrow();
-    expect(await readCard(f.card.id)).toMatchObject({ status: "pending", result: null });
-    expect(await audit(f.issueId)).toHaveLength(0);
+    await resolveConfirmationFromComment(db, f.args);
+    const card = await readCard(f.card.id);
+    expect(card).toMatchObject({ status: "accepted", resolvedByAgentId: f.agentId, resolvedByRunId: f.runId, resolvedByUserId: null,
+      result: { commentId: f.comment.id } });
+    expect(await audit(f.issueId)).toMatchObject([{ action: "issue.thread_interaction_accepted", agentId: f.agentId, runId: f.runId,
+      details: { responseCommentId: f.comment.id, responseUserId: "operator", resolverPolicy: "human_only", resolution: "relayed_human_decision" } }]);
   });
   it.each(["agent-comment", "earlier-comment", "wrong-user", "unbound", "company_cap", "governed_action", "qualityReview",
     "toolAction", "connectionAuthorization", "review-restriction", "other-addressee", "human-created", "other-agent-created",

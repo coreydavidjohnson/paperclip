@@ -1,4 +1,3 @@
-import { createCompletionTiming } from "../completion-timing.js";
 import { promises as fs } from "node:fs";
 import { createDurableRunLogStore } from "../run-log-store.js";
 import { createServer } from "node:http";
@@ -172,7 +171,6 @@ describe.skipIf(!support.supported && !process.env.PAPERCLIP_TEST_DATABASE_URL)(
     const deps = callbacks(db);
     const controller = new AbortController();
     const input: CompleteHeartbeatRunInput = {
-      completionTiming: createCompletionTiming(run.id, () => {}),
       run, agent, issueId: null, issueRef: null, signal: controller.signal,
       output: { handle: { store: "local_file", logRef: "test-log" }, outputProgressState: { pending: { bytes: 7 } }, flushOutputProgress: vi.fn(async () => {}), stdoutExcerpt: "answer", stderrExcerpt: "diagnostic" },
       session: { runtimeForAdapter: { sessionId: null, sessionDisplayId: null }, previousSessionParams: null, taskKey: "completion-task", configuredModel: "test-model",
@@ -188,40 +186,6 @@ describe.skipIf(!support.supported && !process.env.PAPERCLIP_TEST_DATABASE_URL)(
     return { run, agent, wake, deps, controller, input, completion, failure, setup };
   }
   const read = (id: string) => db.select().from(heartbeatRuns).where(eq(heartbeatRuns.id, id)).then(rows => rows[0]!);
-
-  it.each(["completeRun", "failRun", "failRunSetup"] as const)("drops a replaced observer before %s side effects", async operation => {
-    const f = await fixture({ observerEpoch: 4 });
-    await db.update(heartbeatRuns).set({ observerEpoch: 5 }).where(eq(heartbeatRuns.id, f.run.id));
-    if (operation === "completeRun") await f.completion.completeRun(f.input);
-    else if (operation === "failRun") await f.completion.failRun(f.failure(new Error("late observer")));
-    else await f.completion.failRunSetup(f.setup(new Error("late setup")));
-    expect(await read(f.run.id)).toMatchObject({ status: "running", observerEpoch: 5, sessionIdAfter: null });
-    expect(await db.select().from(costEvents).where(eq(costEvents.heartbeatRunId, f.run.id))).toHaveLength(0);
-    for (const callback of [f.deps.setRunStatusIfRunning, f.deps.setWakeupStatus, f.deps.upsertTaskSession, f.deps.clearTaskSessions, f.deps.releaseIssueExecutionAndPromote, f.deps.finalizeAgentStatus, f.deps.runLogStore.finalize, f.deps.traceStore.finalize]) expect(callback).not.toHaveBeenCalled();
-  });
-
-  it("does not close logs after takeover during asynchronous completion preparation", async () => {
-    const f = await fixture({ observerEpoch: 4 });
-    const resolve = f.deps.resolveNormalizedUsageForSession;
-    f.deps.resolveNormalizedUsageForSession = async (...args) => {
-      await db.update(heartbeatRuns).set({ observerEpoch: 5 }).where(eq(heartbeatRuns.id, f.run.id));
-      return resolve(...args);
-    };
-    await createHeartbeatRunCompletion(db, f.deps).completeRun(f.input);
-    expect(f.deps.runLogStore.finalize).not.toHaveBeenCalled();
-    expect(f.deps.traceStore.finalize).not.toHaveBeenCalled();
-    expect(await read(f.run.id)).toMatchObject({ status: "running", observerEpoch: 5 });
-  });
-
-  it("does not close logs after takeover during failure redaction", async () => {
-    const f = await fixture({ observerEpoch: 4 });
-    f.deps.getCurrentUserRedactionOptions.mockImplementationOnce(async () => {
-      await db.update(heartbeatRuns).set({ observerEpoch: 5 }).where(eq(heartbeatRuns.id, f.run.id));
-      return { enabled: false };
-    });
-    await f.completion.failRun(f.failure(new Error("old observer")));
-    expect(f.deps.runLogStore.finalize).not.toHaveBeenCalled();
-  });
 
   it("replays saved user intent through normal Retry after a first-attempt retained runner failure", async () => {
     for (const mode of ["unattached", "archive_failed", "provider_started", "system_wake", "stopped", "stopped_failed", "promoted"] as const) {
@@ -637,7 +601,7 @@ describe.skipIf(!support.supported && !process.env.PAPERCLIP_TEST_DATABASE_URL)(
     const completion = operation === "completeRun" ? f.completion.completeRun(f.input) : f.completion.failRun(f.failure(new Error("late adapter error")));
     await Promise.resolve();
     expect(f.deps.setRunStatusIfRunning).not.toHaveBeenCalled();
-    await f.deps.setRunStatusFromLive(f.run.id, "cancelled", ["running"], { errorCode: "cancelled", finishedAt: new Date() });
+    await db.update(heartbeatRuns).set({ status: "cancelled", errorCode: "cancelled", finishedAt: new Date() }).where(eq(heartbeatRuns.id, f.run.id));
     f.controller.abort();
     settle();
     await completion;
@@ -646,16 +610,6 @@ describe.skipIf(!support.supported && !process.env.PAPERCLIP_TEST_DATABASE_URL)(
       expect((await read(f.run.id)).sessionIdAfter).toBe("provider-session");
       expect(f.deps.finalizeAgentStatus).toHaveBeenCalledWith(f.agent.id, "cancelled", expect.any(String), expect.any(Object));
     } else expect(f.deps.finalizeAgentStatus).not.toHaveBeenCalled();
-  });
-
-  it("rejects settlement by the observer replaced before Stop", async () => {
-    const f = await fixture({observerEpoch:4});
-    await db.update(heartbeatRuns).set({observerEpoch:5}).where(eq(heartbeatRuns.id,f.run.id));
-    await f.deps.setRunStatusFromLive(f.run.id,"cancelled",["running"],{finishedAt:new Date()});
-    f.deps.processRunCancellationSettlements.set(f.run.id,{settled:Promise.resolve(),failed:false});
-    await f.completion.completeRun(f.input);
-    expect(await read(f.run.id)).toMatchObject({status:"cancelled",observerEpoch:6,sessionIdAfter:null});
-    expect(f.deps.runLogStore.finalize).not.toHaveBeenCalled();
   });
 
   it("attributes an adapter stop caused by a lost controller lease", async () => {
@@ -747,7 +701,7 @@ describe.skipIf(!support.supported && !process.env.PAPERCLIP_TEST_DATABASE_URL)(
     f.deps.setRunStatusIfRunning.mockRejectedValueOnce(writeError);
     await expect(f.completion.completeRun(f.input)).rejects.toBe(writeError);
     expect(f.input.onProviderTraceFinalized).toHaveBeenCalledOnce();
-    expect(f.deps.setRunStatusIfRunning).toHaveBeenCalledWith(f.run.id, "succeeded", expect.objectContaining({ stdoutExcerpt: "last provider output", logBytes: 99 }), expect.any(Object), { expectedObserverEpoch: f.run.observerEpoch });
+    expect(f.deps.setRunStatusIfRunning).toHaveBeenCalledWith(f.run.id, "succeeded", expect.objectContaining({ stdoutExcerpt: "last provider output", logBytes: 99 }), expect.any(Object));
   });
 
   it("keeps a failed trace finalization eligible for the executor's cleanup retry", async () => {
@@ -1143,56 +1097,6 @@ describe.skipIf(!support.supported && !process.env.PAPERCLIP_TEST_DATABASE_URL)(
       configurationIncomplete: { reason: "workspace_base_ref_unresolved", requestedRef: "main", defaultBranch: "master", attemptedRefs: ["origin/main"], fingerprint: "workspace_base_ref:origin/main" },
       executionRecovery: { kind: "bootstrap", providerWorkStarted: false },
     } });
-  });
-
-  it.each([
-    Object.assign(new Error("write CONNECTION_CLOSED database:5432"), { code: "CONNECTION_CLOSED" }),
-    new Error("Failed query", { cause: Object.assign(new Error("connection lost"), { code: "08006" }) }),
-    Object.assign(new Error("terminating connection due to idle-in-transaction timeout"), { code: "25P03" }),
-  ])("schedules a bounded retry for a database disconnect before provider dispatch: %s", async error => {
-    const fixtureState = await fixture();
-    fixtureState.deps.scheduleBoundedRetryForRun.mockResolvedValue({
-      outcome: "scheduled", run: fixtureState.run, dueAt: new Date(), attempt: 1, maxAttempts: 2,
-    });
-    await fixtureState.completion.failRunSetup(fixtureState.setup(error));
-    expect(await read(fixtureState.run.id)).toMatchObject({ status: "failed", errorCode: "setup_failed",
-      resultJson: { executionRecovery: { kind: "bootstrap", providerWorkStarted: false } } });
-    expect(fixtureState.deps.scheduleBoundedRetryForRun).toHaveBeenCalledOnce();
-    expect(fixtureState.deps.scheduleInteractionContinuationInfrastructureRetryIfEligible).not.toHaveBeenCalled();
-    expect(fixtureState.deps.scheduleBoundedRetryForRun.mock.invocationCallOrder[0]).toBeLessThan(
-      fixtureState.deps.releaseIssueExecutionAndPromote.mock.invocationCallOrder[0]!);
-  });
-
-  it("does not grant generic recovery a second budget after database setup retries are exhausted", async () => {
-    const fixtureState = await fixture();
-    fixtureState.deps.scheduleBoundedRetryForRun.mockResolvedValue({
-      outcome: "retry_exhausted", attempt: 3, maxAttempts: 2,
-    });
-    await fixtureState.completion.failRunSetup(fixtureState.setup(
-      Object.assign(new Error("write CONNECTION_CLOSED database:5432"), { code: "CONNECTION_CLOSED" })));
-    expect(fixtureState.deps.scheduleBoundedRetryForRun).toHaveBeenCalledOnce();
-    expect(fixtureState.deps.scheduleInteractionContinuationInfrastructureRetryIfEligible).not.toHaveBeenCalled();
-    expect(fixtureState.deps.releaseIssueExecutionAndPromote).toHaveBeenCalledWith(
-      expect.objectContaining({ id: fixtureState.run.id }), { suppressImmediateRecovery: true });
-  });
-
-  it.each([
-    Object.assign(new Error("permission denied"), { code: "42501" }),
-    Object.assign(new Error("password authentication failed"), { code: "28P01" }),
-    new Error("Unknown setup failure"),
-  ])("does not retry permanent or unknown setup errors: %s", async error => {
-    const fixtureState = await fixture();
-    await fixtureState.completion.failRunSetup(fixtureState.setup(error));
-    expect(fixtureState.deps.scheduleBoundedRetryForRun).not.toHaveBeenCalled();
-  });
-
-  it("does not replay provider work after a database disconnect", async () => {
-    const fixtureState = await fixture();
-    await fixtureState.completion.failRunSetup(fixtureState.setup(
-      Object.assign(new Error("write CONNECTION_CLOSED database:5432"), { code: "CONNECTION_CLOSED" }), true));
-    expect(fixtureState.deps.scheduleBoundedRetryForRun).not.toHaveBeenCalled();
-    expect(await read(fixtureState.run.id)).toMatchObject({ resultJson: {
-      executionRecovery: { providerWorkStarted: true } } });
   });
 
   it.each(["fresh", "started", "untrusted", "retained"] as const)("routes a %s workspace preparation timeout through bootstrap recovery", async scenario => {

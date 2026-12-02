@@ -52,7 +52,7 @@ describeEmbeddedPostgres("issue blocker attention", () => {
     else tempDb = await startEmbeddedPostgresTestDatabase("paperclip-issue-blocker-attention-");
     db = createDb(externalUrl ?? tempDb!.connectionString, { maxConnections: 6 });
     svc = issueService(db);
-  }, 60_000);
+  }, 20_000);
 
   afterEach(async () => {
     await db.delete(issueThreadInteractions);

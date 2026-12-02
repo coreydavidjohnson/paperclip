@@ -126,7 +126,7 @@ describe("internal agent commentary through both transports", () => {
     expect(await rows(f)).toHaveLength(0);
   });
 
-  it("denies all commentary reads without an explicit agent grant and names the human page", async () => {
+  it("lets an agent read only its own commentary unless granted commentary:view, and names the human page when denied", async () => {
     const f = await legacy();
     expect((await post(f, { ...input, kind: "complaint" })).status).toBe(201);
     const [own] = await rows(f);
@@ -138,12 +138,16 @@ describe("internal agent commentary through both transports", () => {
       expect(body.error).toBe("Board access required");
       expect(body.remediation).toContain(`[Commentary](/${company!.issuePrefix}/activity/commentary)`);
     };
+    // Reading other agents' commentary is never a default agent grant.
     expect(NEW_STANDARD_AGENT_DEFAULT_GRANT_KEYS).not.toContain("commentary:view");
+    // Default: other agents' feedback and the full list are denied; its own is readable.
     await denied(await get(""));
     await denied(await get(`?agentId=${randomUUID()}`));
     await denied(await get(`/${randomUUID()}`));
-    await denied(await get(`?agentId=${f.agentId}`));
-    await denied(await get(`/${own!.id}`));
+    const mine = await get(`?agentId=${f.agentId}`);
+    expect(mine.status).toBe(200);
+    expect(((await mine.json()) as { items: Array<{ id: string }> }).items.map(row => row.id)).toEqual([own!.id]);
+    expect((await get(`/${own!.id}`)).status).toBe(200);
     // Another company's request fails on company access, with no page path.
     const foreign = await get("", f.foreignCompanyId);
     expect(foreign.status).toBe(403);
@@ -152,7 +156,6 @@ describe("internal agent commentary through both transports", () => {
     await server.db.insert(companyMemberships).values({ companyId: f.companyId, principalType: "agent", principalId: f.agentId, status: "active", membershipRole: "member" }).onConflictDoNothing();
     await server.db.insert(principalPermissionGrants).values({ companyId: f.companyId, principalType: "agent", principalId: f.agentId, permissionKey: "commentary:view" });
     expect((await get("")).status).toBe(200);
-    expect((await get(`/${own!.id}`)).status).toBe(200);
   });
 
   it.each(["cancelled", "succeeded", "failed"])("rejects submissions and replay after the run is %s", async (status) => {

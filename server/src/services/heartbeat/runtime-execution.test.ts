@@ -12,7 +12,6 @@ import { eq, sql } from "drizzle-orm";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { trace } from "@opentelemetry/api";
 import { InMemorySpanExporter, SimpleSpanProcessor, TracerProvider } from "@opentelemetry/sdk-trace";
-import { createCompletionTiming } from "../completion-timing.js";
 import { createRunPreparationTiming, measureRunPhase, measureWorkspaceSyncPhase, withRunExecutionTiming } from "../execution-preparation-timing.js";
 import { recoveryPostgresSupport as support, startRecoveryPostgres } from "../../__tests__/helpers/recovery-postgres.js";
 import * as pluginWorkspaces from "../plugin-workspaces.js";
@@ -113,7 +112,7 @@ describe.skipIf(!support.supported)("heartbeat runtime execution boundary", () =
         collectStoppedInstructions: async () => { instructionSave = { state: "saved", revisionId: "during-execution" }; },
         nativeInstructionReservation: null, releaseInstructionCopy: vi.fn(async () => {}),
       },
-      trace: { completionTiming: createCompletionTiming(run.id, () => {}), providerTraceCapture: null, nativeRunnerPreparationSpans: [], attestedQuestionResponseAtMs: null, attemptStartedAtMs: Date.now(), environmentAcquireStartedAtMs: Date.now(), environmentRealizeEndedAtMs: Date.now() },
+      trace: { providerTraceCapture: null, nativeRunnerPreparationSpans: [], attestedQuestionResponseAtMs: null, attemptStartedAtMs: Date.now(), environmentAcquireStartedAtMs: Date.now(), environmentRealizeEndedAtMs: Date.now() },
       control: { executionControl, executionPhaseContext: { onExecutionPhase: executionControl.phases.enter },
         dispatchResolvedInteractionContinuationWithAtomicGate: async dispatch => ({ dispatched: true, resultPromise: dispatch(vi.fn()) }),
       },
@@ -462,40 +461,11 @@ describe.skipIf(!support.supported)("heartbeat runtime execution boundary", () =
     const { input, adapter, run } = await fixture();
     await db.update(heartbeatRuns).set({ status: "cancelled", resultJson: { stoppedByUser: true } }).where(eq(heartbeatRuns.id, run.id));
     adapter.execute.mockResolvedValueOnce({ exitCode: 0, signal: null, timedOut: false, executionRecovery: { kind: "bootstrap", providerWorkStarted: false } });
-    await expect(executeHeartbeatRuntime(db, input)).rejects.toThrow("external_run_observer_lost");
-    expect(adapter.execute).not.toHaveBeenCalled();
-    expect(await read(run.id)).toMatchObject({ status: "cancelled", resultJson: { stoppedByUser: true } });
+    await executeHeartbeatRuntime(db, input);
+    expect(await read(run.id)).toMatchObject({ status: "cancelled", resultJson: { stoppedByUser: true }, usageJson: { accountingProviderWorkStarted: false } });
     expect(await db.select().from(runUsageReceipts)).toHaveLength(0);
     expectCleanup(input);
   });
-
-  it.each(["direct Stop", "takeover then Stop", "wrong receipt", "already accounted"] as const)(
-    "fences no-work accounting after %s", async scenario => {
-      const { input, adapter, run } = await fixture();
-      const terminalEpoch = run.observerEpoch + (scenario === "takeover then Stop" ? 2 : 1);
-      const accountedAt = scenario === "already accounted" ? new Date() : null;
-      adapter.execute.mockImplementationOnce(async () => {
-        await db.update(heartbeatRuns).set({
-          status: "cancelled", observerEpoch: terminalEpoch, costAccountingPending: false,
-          costAccountedAt: accountedAt, usageJson: { retainedUsage: true },
-          resultJson: { stoppedByUser: true }, runnerProfileJson: { externalSettlement: {
-            runId: scenario === "wrong receipt" ? randomUUID() : run.id, status: "cancelled",
-            observerEpoch: terminalEpoch - 1, terminalEpoch,
-          } },
-        }).where(eq(heartbeatRuns.id, run.id));
-        return { exitCode: 0, signal: null, timedOut: false,
-          executionRecovery: { kind: "bootstrap", providerWorkStarted: false } };
-      });
-      await executeHeartbeatRuntime(db, input);
-      const stored = await read(run.id);
-      expect(stored).toMatchObject({ status: "cancelled", observerEpoch: terminalEpoch,
-        resultJson: { stoppedByUser: true }, costAccountingPending: scenario === "direct Stop" });
-      expect(stored.usageJson).toEqual(scenario === "direct Stop"
-        ? { retainedUsage: true, accountingProviderWorkStarted: false } : { retainedUsage: true });
-      expect(stored.costAccountedAt).toEqual(accountedAt);
-      expect(await db.select().from(runUsageReceipts)).toHaveLength(0);
-    },
-  );
 
   it("records the failed workspace and keeps the original provider error", async () => {
     const { input, adapter } = await fixture();
@@ -710,11 +680,7 @@ describe.skipIf(!support.supported)("heartbeat runtime execution boundary", () =
       await vi.waitFor(() => {
         expect(exporter.getFinishedSpans().filter(span => span.name === "execution.dispatch_admission")).toHaveLength(1);
       }, { timeout: 5_000 });
-      // The legacy path records its dispatch deadline before it enters the adapter,
-      // so the admission span can finish first. Wait for the entry; do not assume it.
-      await vi.waitFor(() => {
-        expect(native ? executePaperclipNativeSession : adapter.execute).toHaveBeenCalledOnce();
-      }, { timeout: 5_000 });
+      expect(native ? executePaperclipNativeSession : adapter.execute).toHaveBeenCalledOnce();
       expect(exporter.getFinishedSpans().find(span => span.name === "task.execution_attempt")).toBeUndefined();
       expect(await finalizations()).toHaveLength(0);
       release({ exitCode: 0, signal: null, timedOut: false });

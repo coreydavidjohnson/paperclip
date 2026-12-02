@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const mockApi = vi.hoisted(() => ({
   get: vi.fn(),
@@ -60,22 +60,8 @@ describe("issuesApi.list", () => {
     mockApi.get.mockResolvedValueOnce(firstPage).mockResolvedValueOnce([{ id: "last-task" }]);
     const result = await issuesApi.listAll("company-1", { createdFromIssueId: "source-1" });
     expect(result).toHaveLength(501);
-    expect(mockApi.get).toHaveBeenNthCalledWith(1, "/companies/company-1/issues?createdFromIssueId=source-1&limit=500&sortField=id&sortDir=asc&includeReviewAttention=false&includeUnblockDescriptor=false");
-    expect(mockApi.get).toHaveBeenNthCalledWith(2, "/companies/company-1/issues?createdFromIssueId=source-1&limit=500&sortField=id&sortDir=asc&afterId=task-499&includeReviewAttention=false&includeUnblockDescriptor=false");
-  });
-
-  it("opts out of unused metadata even when no filters are supplied", async () => {
-    await issuesApi.list("company-1");
-    expect(mockApi.get).toHaveBeenCalledWith(
-      "/companies/company-1/issues?includeReviewAttention=false&includeUnblockDescriptor=false",
-    );
-  });
-
-  it("can explicitly restore the default API metadata projection", async () => {
-    await issuesApi.list("company-1", { includeReviewAttention: true, includeUnblockDescriptor: true });
-    expect(mockApi.get).toHaveBeenCalledWith(
-      "/companies/company-1/issues?includeReviewAttention=true&includeUnblockDescriptor=true",
-    );
+    expect(mockApi.get).toHaveBeenNthCalledWith(1, "/companies/company-1/issues?createdFromIssueId=source-1&limit=500&sortField=id&sortDir=asc");
+    expect(mockApi.get).toHaveBeenNthCalledWith(2, "/companies/company-1/issues?createdFromIssueId=source-1&limit=500&sortField=id&sortDir=asc&afterId=task-499");
   });
 
   it("passes parentId through to the company issues endpoint", async () => {
@@ -85,7 +71,7 @@ describe("issuesApi.list", () => {
     });
 
     expect(mockApi.get).toHaveBeenCalledWith(
-      "/companies/company-1/issues?parentId=issue-parent-1&limit=25&includeReviewAttention=false&includeUnblockDescriptor=false",
+      "/companies/company-1/issues?parentId=issue-parent-1&limit=25",
     );
   });
 
@@ -167,7 +153,7 @@ describe("issuesApi.list", () => {
     });
 
     expect(mockApi.get).toHaveBeenCalledWith(
-      "/companies/company-1/issues?descendantOf=issue-root-1&includeBlockedBy=true&limit=25&includeReviewAttention=false&includeUnblockDescriptor=false",
+      "/companies/company-1/issues?descendantOf=issue-root-1&includeBlockedBy=true&limit=25",
     );
   });
 
@@ -178,7 +164,7 @@ describe("issuesApi.list", () => {
     });
 
     expect(mockApi.get).toHaveBeenCalledWith(
-      "/companies/company-1/issues?workspaceId=workspace-1&limit=1000&includeReviewAttention=false&includeUnblockDescriptor=false",
+      "/companies/company-1/issues?workspaceId=workspace-1&limit=1000",
     );
   });
 
@@ -186,7 +172,7 @@ describe("issuesApi.list", () => {
     await issuesApi.list("company-1", { limit: 500, offset: 1500 });
 
     expect(mockApi.get).toHaveBeenCalledWith(
-      "/companies/company-1/issues?limit=500&offset=1500&includeReviewAttention=false&includeUnblockDescriptor=false",
+      "/companies/company-1/issues?limit=500&offset=1500",
     );
   });
 
@@ -198,7 +184,7 @@ describe("issuesApi.list", () => {
     });
 
     expect(mockApi.get).toHaveBeenCalledWith(
-      "/companies/company-1/issues?limit=500&sortField=updated&sortDir=desc&includeReviewAttention=false&includeUnblockDescriptor=false",
+      "/companies/company-1/issues?limit=500&sortField=updated&sortDir=desc",
     );
   });
 
@@ -212,7 +198,7 @@ describe("issuesApi.list", () => {
     });
 
     expect(mockApi.get).toHaveBeenCalledWith(
-      "/companies/company-1/issues?touchedByUserId=me&includeLiveDescendantSummary=true&limit=100&sortField=updated&sortDir=desc&includeReviewAttention=false&includeUnblockDescriptor=false&view=compact",
+      "/companies/company-1/issues?touchedByUserId=me&includeLiveDescendantSummary=true&limit=100&sortField=updated&sortDir=desc&view=compact",
     );
   });
 
@@ -220,7 +206,7 @@ describe("issuesApi.list", () => {
     await issuesApi.list("company-1", { hasPlanDocument: false, limit: 25 });
 
     expect(mockApi.get).toHaveBeenCalledWith(
-      "/companies/company-1/issues?hasPlanDocument=false&limit=25&includeReviewAttention=false&includeUnblockDescriptor=false",
+      "/companies/company-1/issues?hasPlanDocument=false&limit=25",
     );
   });
 
@@ -231,7 +217,7 @@ describe("issuesApi.list", () => {
     });
 
     expect(mockApi.get).toHaveBeenCalledWith(
-      "/companies/company-1/issues?includeLiveDescendantSummary=true&limit=25&includeReviewAttention=false&includeUnblockDescriptor=false",
+      "/companies/company-1/issues?includeLiveDescendantSummary=true&limit=25",
     );
   });
 
@@ -266,90 +252,6 @@ describe("issuesApi.list", () => {
       },
     );
   });
-});
-
-describe("explicit replay-safe comment client (not the default composer path)", () => {
-  const issueId = "5e5f9946-c706-4785-8988-d4d6f0f499ab";
-  const clientRequestId = "12b44216-bd46-408b-a68e-1af6449e019a";
-  const receipt = { id: "9af8228f-0be7-45ae-a104-6fbe0af6f1d3", issueId, clientRequestId, body: "Exact saved input" };
-  beforeEach(() => { mockApi.post.mockReset(); vi.useFakeTimers(); });
-  afterEach(() => { vi.useRealTimers(); });
-
-  it.each([new TypeError("network lost before saving"), new SyntaxError("receipt lost after saving"), new ApiError("post-commit outage", 503, {})])(
-    "retries only the dedicated safe endpoint with the same immutable operation %#", async error => {
-      mockApi.post.mockRejectedValueOnce(error).mockResolvedValueOnce(receipt);
-      const data = { clientRequestId, body: receipt.body, interrupt: true, attachmentIds: [receipt.id] };
-      const pending = issuesApi.addReplaySafeComment(issueId, data);
-      data.body = "Edited during outage";
-      data.attachmentIds.push(issueId);
-      await vi.advanceTimersByTimeAsync(250);
-      expect(await pending).toEqual(receipt);
-      expect(mockApi.post).toHaveBeenCalledTimes(2);
-      for (const [path, payload, options] of mockApi.post.mock.calls) {
-        expect(path).toBe(`/issues/${issueId}/comments/replay-safe`);
-        expect(payload).toEqual({ clientRequestId, body: receipt.body, interrupt: true, attachmentIds: [receipt.id] });
-        expect(options.signal).toBeInstanceOf(AbortSignal);
-      }
-    },
-  );
-
-  it("bounds every hanging request with an abort deadline", async () => {
-    const timeout = vi.spyOn(AbortSignal, "timeout").mockImplementation(ms => {
-      const controller = new AbortController();
-      setTimeout(() => controller.abort(new DOMException("Timed out", "TimeoutError")), ms);
-      return controller.signal;
-    });
-    mockApi.post.mockImplementation((_path, _payload, options) => new Promise((_resolve, reject) => {
-      options.signal.addEventListener("abort", () => reject(options.signal.reason), { once: true });
-    }));
-    try {
-      const pending = issuesApi.addReplaySafeComment(issueId, { clientRequestId, body: receipt.body });
-      const assertion = expect(pending).rejects.toBeInstanceOf(CommentSubmissionUnknownError);
-      await vi.advanceTimersByTimeAsync(31_000);
-      await assertion;
-      expect(timeout.mock.calls).toEqual([[10_000], [10_000], [10_000]]);
-      expect(mockApi.post).toHaveBeenCalledTimes(3);
-    } finally {
-      timeout.mockRestore();
-    }
-  });
-
-  it("bounds an outage at three safe attempts and never falls back to the ordinary route", async () => {
-    mockApi.post.mockRejectedValue(new TypeError("offline"));
-    const pending = issuesApi.addReplaySafeComment(issueId, { clientRequestId, body: receipt.body });
-    const assertion = expect(pending).rejects.toBeInstanceOf(CommentSubmissionUnknownError);
-    await vi.advanceTimersByTimeAsync(1000);
-    await assertion;
-    expect(mockApi.post).toHaveBeenCalledTimes(3);
-    expect(mockApi.post.mock.calls.map(([path]) => path)).toEqual(Array(3).fill(`/issues/${issueId}/comments/replay-safe`));
-  });
-
-  it.each([401, 403, 404, 409, 422])("does not retry or fall back after an initial known HTTP %d refusal", async status => {
-    const error = new ApiError("Refused", status, { details: { code: "comment_operation_not_replay_safe" } });
-    mockApi.post.mockRejectedValueOnce(error);
-    await expect(issuesApi.addReplaySafeComment(issueId, { clientRequestId, body: receipt.body })).rejects.toBe(error);
-    expect(mockApi.post).toHaveBeenCalledTimes(1);
-  });
-
-  it("preserves uncertainty when a later refusal cannot disprove the first attempt committed", async () => {
-    mockApi.post.mockRejectedValueOnce(new TypeError("lost response"))
-      .mockRejectedValueOnce(new ApiError("Task is now paused", 409, {}));
-    const pending = issuesApi.addReplaySafeComment(issueId, { clientRequestId, body: receipt.body });
-    const assertion = expect(pending).rejects.toBeInstanceOf(CommentSubmissionUnknownError);
-    await vi.advanceTimersByTimeAsync(250);
-    await assertion;
-    expect(mockApi.post).toHaveBeenCalledTimes(2);
-  });
-
-  it.each([{ ...receipt, clientRequestId: issueId }, { ...receipt, issueId: clientRequestId }, null])(
-    "does not confirm an unrelated or missing receipt %#", async invalid => {
-      mockApi.post.mockResolvedValueOnce(invalid).mockResolvedValueOnce(receipt);
-      const pending = issuesApi.addReplaySafeComment(issueId, { clientRequestId, body: receipt.body });
-      await vi.advanceTimersByTimeAsync(250);
-      expect(await pending).toEqual(receipt);
-      expect(mockApi.post).toHaveBeenCalledTimes(2);
-    },
-  );
 });
 
 describe("interaction resolution replay", () => {

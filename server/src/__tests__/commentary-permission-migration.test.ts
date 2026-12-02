@@ -16,7 +16,7 @@ describe("commentary permission upgrade", () => {
 
   afterAll(async () => { await temporary?.cleanup(); });
 
-  it("does not backfill commentary access or alter existing grants", async () => {
+  it("grants existing active humans commentary access once without widening audit or existing scopes", async () => {
     const companyId = randomUUID(), otherCompanyId = randomUUID();
     await db.insert(companies).values([
       { id: companyId, name: "Commentary upgrade", issuePrefix: "UPG" },
@@ -40,7 +40,10 @@ describe("commentary permission upgrade", () => {
     ), "utf8");
     await db.execute(sql.raw(migration));
     const first = await db.select().from(principalPermissionGrants).where(eq(principalPermissionGrants.companyId, companyId));
-    expect(first).toEqual([existing]);
+    expect(first).toHaveLength(activeHumans.length);
+    expect(first.every((grant) => grant.permissionKey === "commentary:view")).toBe(true);
+    expect(first.map((grant) => grant.principalId).sort()).toEqual(activeHumans.map((member) => member.principalId).sort());
+    expect(first.find((grant) => grant.id === existing.id)).toEqual(existing);
     expect(await db.select().from(principalPermissionGrants).where(eq(principalPermissionGrants.companyId, otherCompanyId))).toEqual([]);
 
     await db.execute(sql.raw(migration));

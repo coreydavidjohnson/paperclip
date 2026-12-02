@@ -59,7 +59,7 @@ describeEmbeddedPostgres("activity service", () => {
   beforeAll(async () => {
     tempDb = await startEmbeddedPostgresTestDatabase("paperclip-activity-service-");
     db = createDb(tempDb.connectionString);
-  }, 60_000);
+  }, 20_000);
 
   afterEach(async () => {
     await db.delete(activityLog);

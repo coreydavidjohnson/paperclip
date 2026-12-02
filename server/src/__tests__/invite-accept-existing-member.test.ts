@@ -440,7 +440,7 @@ describe("POST /invites/:token/accept", () => {
     expect(res.body.status).toBe("approved");
     expect(accessServiceMock.ensureMembership).toHaveBeenCalledWith("company-1", "user", "invitee-user", "operator", "active");
     expect(accessServiceMock.setPrincipalGrants).toHaveBeenCalledWith(
-      "company-1", "user", "invitee-user", legacyGrants, "inviter-user",
+      "company-1", "user", "invitee-user", [...legacyGrants, { permissionKey: "commentary:view", scope: null }], "inviter-user",
     );
   });
 

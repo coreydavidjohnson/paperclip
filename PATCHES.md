@@ -5,11 +5,17 @@ Base: upstream `paperclipai/paperclip` stable `v2026.1117.0`
 fork at `c105f93e07b129efa68a3a9e6cab397093a5ecd3` for PER-1581.
 No upstream issue or PR links, by Corey's instruction.
 
-The PER-980 audit (drop/carry per old commit) is in the PER-980 ticket. Every
-carried patch below has a regression suite run by the `luma-patch-tests`
-Dockerfile stage, which also runs `pnpm -r typecheck` and `pnpm check:token-gates`.
-The production stage copies from that stage, so an image cannot exist unless
-the gate passed.
+The PER-980 audit (drop/carry per old commit) is in the PER-980 ticket.
+
+Tests (Corey, 2026-12-02): the fork carries no tests of its own. Every test file
+is byte-identical to the upstream release; fork-added tests, script tests,
+helpers and smoke harnesses were removed. The only allowed exception is a
+seconds-long replay of real recorded output, and none exists today. The
+`luma-patch-tests` Dockerfile stage runs `pnpm -r typecheck`,
+`pnpm check:token-gates` and upstream's own tests for the code this fork
+changes. The production stage copies from that stage, so an image cannot exist
+unless the gate passed. Regression notes below that name a fork test describe
+history; those tests no longer exist.
 
 ## PER-1581 permissions-preserving stable upgrade
 

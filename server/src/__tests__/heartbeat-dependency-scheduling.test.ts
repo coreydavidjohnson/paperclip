@@ -18,7 +18,6 @@ import {
   authUsers,
   companyMemberships,
   createDb,
-  EMBEDDED_POSTGRES_TEST_TIMEOUT_MS,
   documentRevisions,
   documents,
   environmentLeases,
@@ -41,12 +40,11 @@ import {
 import { resolveExternalTestDatabaseUrl } from "./helpers/external-test-database.js";
 import { heartbeatService } from "../services/heartbeat.ts";
 import { runningProcesses } from "../adapters/index.ts";
-import type { AdapterExecutionContext } from "../adapters/types.js";
 import { createPostgresRunDispatchAdapter } from "../modules/run-dispatch/adapters/postgres.js";
 import { taskInterruptionPresentation } from "../services/task-interruption-presentation.js";
 
 const mockAdapterExecute = vi.hoisted(() =>
-  vi.fn(async (_context: AdapterExecutionContext) => ({
+  vi.fn(async () => ({
     exitCode: 0,
     signal: null,
     timedOut: false,
@@ -114,11 +112,23 @@ describeEmbeddedPostgres("heartbeat dependency-aware queued run selection", () =
     await db.insert(authUsers).values({ id: "responsible-user", name: "Fixture owner", email: "owner@example.test", createdAt: new Date(), updatedAt: new Date() });
     heartbeat = heartbeatService(db);
     await ensureIssueRelationsTable(db);
-  }, EMBEDDED_POSTGRES_TEST_TIMEOUT_MS);
+  }, 20_000);
 
   afterEach(async () => {
-    // Terminal status and the per-run live marker precede trailing event writes.
-    // Await wake prologues and complete executor promises before deleting fixtures.
+    let idlePolls = 0;
+    for (let attempt = 0; attempt < 100; attempt += 1) {
+      const runs = await db
+        .select({ status: heartbeatRuns.status })
+        .from(heartbeatRuns);
+      const hasActiveRun = runs.some((run) => run.status === "queued" || run.status === "running");
+      if (!hasActiveRun) {
+        idlePolls += 1;
+        if (idlePolls >= 3) break;
+      } else {
+        idlePolls = 0;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
     await heartbeat.drainActiveRunExecutions();
     mockAdapterExecute.mockReset();
     mockAdapterExecute.mockImplementation(async () => ({
@@ -175,7 +185,6 @@ describeEmbeddedPostgres("heartbeat dependency-aware queued run selection", () =
   });
 
   afterAll(async () => {
-    await heartbeat?.drainActiveRunExecutions();
     await db?.delete(authUsers).where(eq(authUsers.id, "responsible-user"));
     await db?.$client.end();
     await tempDb?.cleanup();
@@ -731,7 +740,15 @@ describeEmbeddedPostgres("heartbeat dependency-aware queued run selection", () =
       body: "Ready dependency scheduling run complete.",
     });
     finishReadyRun();
-    await heartbeat.drainActiveRunExecutions();
+
+    await waitForCondition(async () => {
+      const run = await db
+        .select({ status: heartbeatRuns.status })
+        .from(heartbeatRuns)
+        .where(eq(heartbeatRuns.id, readyWake!.id))
+        .then((rows) => rows[0] ?? null);
+      return run?.status === "succeeded";
+    });
 
     const readyRun = await db
       .select()
@@ -758,7 +775,15 @@ describeEmbeddedPostgres("heartbeat dependency-aware queued run selection", () =
       },
     });
     expect(promotedWake).not.toBeNull();
-    await heartbeat.drainActiveRunExecutions();
+
+    await waitForCondition(async () => {
+      const run = await db
+        .select({ status: heartbeatRuns.status })
+        .from(heartbeatRuns)
+        .where(eq(heartbeatRuns.id, promotedWake!.id))
+        .then((rows) => rows[0] ?? null);
+      return run?.status === "succeeded";
+    });
 
     const promotedBlockedRun = await db
       .select({
@@ -789,7 +814,7 @@ describeEmbeddedPostgres("heartbeat dependency-aware queued run selection", () =
       return rows.every((run) => run.status !== "queued" && run.status !== "running");
     }, 10_000);
     expect(noActiveRuns).toBe(true);
-  }, 60000);
+  });
 
   it("admits an issue_blocker_stalled wake while a blocker is unresolved", async () => {
     // The waiter's blocker stalled on a board-owned recovery action. Parking
@@ -974,49 +999,6 @@ describeEmbeddedPostgres("heartbeat dependency-aware queued run selection", () =
       .set({ status: "succeeded", finishedAt: new Date(), updatedAt: new Date() })
       .where(eq(heartbeatRuns.id, activeRunId));
   });
-
-  it("keeps equal-priority issue runs FIFO across statuses", async () => {
-    const companyId = randomUUID();
-    const agentId = randomUUID();
-    const activeIssueId = randomUUID();
-    const olderIssueId = randomUUID();
-    const newerIssueId = randomUUID();
-    const order: string[] = [];
-    let releaseActive!: () => void;
-    const activeGate = new Promise<void>((resolve) => { releaseActive = resolve; });
-
-    await db.insert(companies).values({ id: companyId, name: "FIFO", issuePrefix: `F${companyId.slice(0, 6)}`, defaultResponsibleUserId: "responsible-user" });
-    await db.insert(companyMemberships).values({ companyId, principalType: "user", principalId: "responsible-user", status: "active", membershipRole: "member" });
-    await db.insert(agents).values({ id: agentId, companyId, name: "FIFO agent", role: "engineer", status: "active", adapterType: "codex_local", runtimeConfig: { heartbeat: { wakeOnDemand: true, maxConcurrentRuns: 1 } } });
-    await db.insert(issues).values([
-      { id: activeIssueId, companyId, title: "Active", status: "todo", assigneeAgentId: agentId, responsibleUserId: "responsible-user" },
-      { id: olderIssueId, companyId, title: "Older todo", status: "todo", priority: "high", assigneeAgentId: agentId, responsibleUserId: "responsible-user" },
-      { id: newerIssueId, companyId, title: "Newer in progress", status: "in_progress", priority: "high", assigneeAgentId: agentId, responsibleUserId: "responsible-user" },
-    ]);
-    mockAdapterExecute.mockImplementation(async (context: any) => {
-      order.push(context.context.issueId);
-      if (order.length === 1) await activeGate;
-      await db.update(issues).set({ status: "done" }).where(eq(issues.id, context.context.issueId));
-      return { exitCode: 0, signal: null, timedOut: false, errorMessage: null, summary: "FIFO test", provider: "test", model: "test-model" };
-    });
-    const wake = (issueId: string) => heartbeat.wakeup(agentId, { source: "assignment", triggerDetail: "system", reason: "issue_assigned", payload: { issueId }, contextSnapshot: { issueId } });
-    try {
-      await wake(activeIssueId);
-      expect(await waitForCondition(async () => order.length === 1, 30_000)).toBe(true);
-      const olderRun = await wake(olderIssueId);
-      const newerRun = await wake(newerIssueId);
-      expect(olderRun).not.toBeNull();
-      expect(newerRun).not.toBeNull();
-      await db.update(heartbeatRuns).set({ createdAt: new Date(Date.now() - 2_000) }).where(eq(heartbeatRuns.id, olderRun!.id));
-      await db.update(heartbeatRuns).set({ createdAt: new Date(Date.now() - 1_000) }).where(eq(heartbeatRuns.id, newerRun!.id));
-      expect(order).toEqual([activeIssueId]);
-    } finally {
-      releaseActive();
-    }
-    expect(await waitForCondition(async () => order.includes(olderIssueId) && order.includes(newerIssueId), 30_000)).toBe(true);
-    await heartbeat.drainActiveRunExecutions();
-    expect(order.slice(0, 3)).toEqual([activeIssueId, olderIssueId, newerIssueId]);
-  }, 60_000);
 
   it("honors maxConcurrentRuns 1 by leaving a second assignment wake queued", async () => {
     const companyId = randomUUID();
@@ -1604,56 +1586,4 @@ describeEmbeddedPostgres("heartbeat dependency-aware queued run selection", () =
       },
     });
   });
-
-  it.each([
-    ['critical', 'Internal', 'blocked', false, false, true, 'low'],
-    ['high', 'Huron', 'blocked', false, false, true, 'low'],
-    ['high', 'Huron', 'blocked', false, false, false, 'critical'],
-    ['critical', 'Huron', 'blocked', false, false, false, 'critical'],
-    ['medium', 'Huron', 'blocked', false, false, false, 'critical'],
-    ['high', 'Internal', 'blocked', false, false, false, 'critical'],
-    ['high', 'Huron', 'done', false, false, false, 'critical'],
-    ['high', 'Huron', 'blocked', true, false, false, 'critical'],
-    ['high', 'Huron', 'blocked', false, true, false, 'critical'],
-  ] as const)('orders %s dependency for %s %s (hidden=%s cycle=%s candidateFirst=%s olderPriority=%s) without preemption', async (priority, clientName, clientStatus, hidden, cycle, candidateFirst, olderPriority) => {
-    const companyId = randomUUID(), agentId = randomUUID(), clientId = randomUUID();
-    const activeId = randomUUID(), internalId = randomUUID(), candidateId = randomUUID(), middleId = randomUUID(), clientIssueId = randomUUID();
-    await db.insert(companies).values({id: companyId, name: 'Client queue', issuePrefix: `C${companyId.slice(0, 6)}`, defaultResponsibleUserId: 'responsible-user'});
-    await db.insert(companyMemberships).values({ companyId, principalType: "user", principalId: "responsible-user", status: "active", membershipRole: "member" });
-    await db.insert(agents).values([
-      {id: agentId, companyId, name: 'Home Lab', role: 'engineer', status: 'active', adapterType: 'codex_local', runtimeConfig: {heartbeat: {wakeOnDemand: true, maxConcurrentRuns: 1}}},
-      {id: clientId, companyId, name: clientName, role: 'general', status: 'active'},
-    ]);
-    await db.insert(issues).values([
-      {id: activeId, companyId, title: 'Already working', status: 'todo', assigneeAgentId: agentId, responsibleUserId: 'responsible-user'},
-      {id: internalId, companyId, title: 'Older in-progress internal', status: 'in_progress', priority: olderPriority, assigneeAgentId: agentId, responsibleUserId: 'responsible-user'},
-      {id: candidateId, companyId, title: 'Ready client blocker', status: 'todo', priority, assigneeAgentId: agentId, responsibleUserId: 'responsible-user'},
-      {id: middleId, companyId, title: 'Intermediate blocker', status: 'blocked', assigneeAgentId: agentId},
-      {id: clientIssueId, companyId, title: 'Client deliverable', status: clientStatus, hiddenAt: hidden ? new Date() : null, assigneeAgentId: clientId},
-    ]);
-    await db.insert(issueRelations).values([
-      {companyId, issueId: candidateId, relatedIssueId: middleId, type: 'blocks'},
-      {companyId, issueId: middleId, relatedIssueId: clientIssueId, type: 'blocks'},
-    ]);
-    if (cycle) await db.insert(issueRelations).values({companyId, issueId: clientIssueId, relatedIssueId: middleId, type: 'blocks'});
-    let finish!: () => void;
-    const gate = new Promise<void>(resolve => { finish = resolve; });
-    const order: string[] = [];
-    const result = {exitCode: 0, signal: null, timedOut: false, errorMessage: null, summary: 'queue regression', provider: 'test', model: 'test'};
-    mockAdapterExecute.mockImplementation(async (context: any) => { order.push(context.context.issueId); if (order.length === 1) await gate; await db.update(issues).set({status: 'done'}).where(eq(issues.id, context.context.issueId)); return result; });
-    const wake = (issueId: string) => heartbeat.wakeup(agentId, {source: 'assignment', triggerDetail: 'system', reason: 'issue_assigned', payload: {issueId}, contextSnapshot: {issueId}});
-    try {
-      await wake(activeId);
-      expect(await waitForCondition(async () => order.length === 1, 30_000)).toBe(true);
-      await wake(internalId);
-      await wake(candidateId);
-      expect(order).toEqual([activeId]);
-    } finally { finish(); }
-    await heartbeat.drainActiveRunExecutions();
-    expect(order.slice(0, 2)).toEqual([activeId, candidateFirst ? candidateId : internalId]);
-    // Resolving the blocker can legitimately wake higher-priority descendants.
-    expect(order.filter(id => id === internalId || id === candidateId)).toEqual(
-      candidateFirst ? [candidateId, internalId] : [internalId, candidateId],
-    );
-  }, 60000);
 });

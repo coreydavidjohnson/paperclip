@@ -51,16 +51,15 @@ describe("confirmation reply through the native API tool", () => {
     const snapshot = await f.snapshot();
     expect(snapshot.activity.filter(row => row.action === "issue.thread_interaction_accepted")).toHaveLength(1);
   });
-  it("cannot resolve a human-only card from a comment, including the bound user's", async () => {
+  it("relays the conversation user's reply to a self-requested human-only card, but not another user's", async () => {
     const { f, card, call, comment } = await seed("standard", "human_only");
     expect(card).toMatchObject({ requestedResolverPolicy: "human_only", effectiveResolverPolicy: "human_only",
       effectiveResolverPolicySource: "requested", resolverPolicyProvenance: "explicit" });
-    expect(await f.authority.execute(call)).toMatchObject({ status: 403 });
-    expect((await server.db.select().from(issueThreadInteractions).where(eq(issueThreadInteractions.id, card.id)))[0])
-      .toMatchObject({ status: "pending", result: null });
+    expect(await f.authority.execute(call)).toMatchObject({ status: 200, data: { interaction: {
+      id: card.id, status: "accepted", result: { commentId: comment.id }, resolvedByAgentId: f.agentId, resolvedByUserId: null } } });
     const snapshot = await f.snapshot();
     expect(snapshot.activity.filter(row => row.action === "issue.thread_interaction_accepted"))
-      .toHaveLength(0);
+      .toMatchObject([{ details: { resolverPolicy: "human_only", resolution: "relayed_human_decision" } }]);
 
     const intruder = await seed("standard", "human_only");
     await server.db.update(issueComments).set({ authorUserId: "somebody-else" }).where(eq(issueComments.id, intruder.comment.id));

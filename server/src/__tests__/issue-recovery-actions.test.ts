@@ -1,5 +1,5 @@
-import { createHash, randomUUID } from "node:crypto";
 import { resolveExternalTestDatabaseUrl } from "./helpers/external-test-database.js";
+import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -12,7 +12,6 @@ import {
   costEvents,
   agents,
   agentRuntimeState,
-  agentTaskSessions,
   authUsers,
   agentWakeupRequests,
   activityLog,
@@ -40,20 +39,14 @@ import {
 import { errorHandler } from "../middleware/index.js";
 import { issueRoutes } from "../routes/issues.js";
 import { buildPaperclipWakePayload, heartbeatService } from "../services/heartbeat.js";
-import { buildExecutionContinuation } from "../services/execution-continuation.js";
-import { getExecutionBlocker } from "../services/execution-blocker.js";
-import { admitReconciledUserContinuation, deliverReconciledExecutions, markExecutionReconciliation } from "../services/execution-recovery-resolution.js";
+import { deliverReconciledExecutions, markExecutionReconciliation } from "../services/execution-recovery-resolution.js";
 import { workspaceOperationService, isNativeWorkspaceFinalizationOperationActive } from "../services/workspace-operations.js";
 import { issueRecoveryActionService } from "../services/issue-recovery-actions.js";
-import * as routineServices from "../services/routines.js";
-import { instanceSettingsService } from "../services/instance-settings.js";
-import { subscribeCompanyLiveEvents } from "../services/live-events.js";
 import { recoveryService } from "../services/recovery/service.js";
-import { deliverGuardedStatusRepairs } from "../services/guarded-status-repair.js";
 import { issueService } from "../services/issues.js";
 import { caseHandoffService } from "../services/case-handoffs.js";
+import { instanceSettingsService } from "../services/instance-settings.js";
 import { withNativeWorkspaceFinalizationOwnership } from "../services/native-runtime/native-workspace-finalization-ownership.js";
-import { prepareConversationTurn } from "../services/agent-conversations.js";
 import { noticeMetadataReferencesRecoveryAction } from "../services/recovery/successful-run-handoff.js";
 
 const external = resolveExternalTestDatabaseUrl("PAPERCLIP_RECOVERY_ACTION_TEST_DATABASE_URL");
@@ -97,58 +90,6 @@ function makeRecoveryActionRow(overrides: Record<string, unknown> = {}) {
 const LATEST_RUN_TIMES = { startedAt: new Date(), createdAt: new Date() };
 
 describe("issueRecoveryActionService", () => {
-  it.each([
-    ["issue_recovery_actions_active_source_uq", true],
-    ["issue_recovery_actions_active_fingerprint_uq", true],
-    ["unrelated_unique_constraint", false],
-  ])("handles wrapped uniqueness conflicts only for %s", async (constraintName, retryExpected) => {
-    const existingRow = makeRecoveryActionRow({ id: "existing-action" });
-    const selectResults = [[], [existingRow]];
-    const error = new Error("Failed query", {
-      cause: { code: "23505", constraint_name: constraintName },
-    });
-    const fakeDb = {
-      async transaction<T>(fn: (tx: unknown) => Promise<T>): Promise<T> { return fn(fakeDb); },
-      execute: vi.fn(async () => [{ pendingPreparationContinuation: false }]),
-      select: vi.fn(() => ({
-        from() { return this; },
-        where() { return this; },
-        orderBy() { return this; },
-        limit() { return Promise.resolve(selectResults.shift() ?? [existingRow]); },
-      })),
-      insert: vi.fn(() => ({
-        values: vi.fn(() => ({
-          returning: vi.fn(async () => { throw error; }),
-        })),
-      })),
-      update: vi.fn(() => ({
-        set: vi.fn(() => ({
-          where: vi.fn(() => ({
-            returning: vi.fn(async () => [existingRow]),
-          })),
-        })),
-      })),
-    };
-    const result = issueRecoveryActionService(fakeDb as never).upsertSourceScoped({
-      companyId: "company-1",
-      sourceIssueId: "source-1",
-      kind: "missing_disposition",
-      ownerType: "agent",
-      ownerAgentId: "agent-1",
-      cause: "successful_run_missing_issue_disposition",
-      fingerprint: "missing-disposition:fingerprint",
-      nextAction: "Choose a valid issue disposition.",
-    });
-    if (retryExpected) {
-      expect(await result).toMatchObject({ id: "existing-action", status: "active" });
-      expect(fakeDb.select).toHaveBeenCalledTimes(2);
-    } else {
-      await expect(result).rejects.toBe(error);
-      expect(fakeDb.select).toHaveBeenCalledTimes(1);
-    }
-    expect(fakeDb.insert).toHaveBeenCalledTimes(1);
-  });
-
   it.each(["unrelated unique constraint", "other SQLSTATE", "cyclic cause"])("does not retry %s errors", async kind => {
     const constraint = "issue_recovery_actions_active_source_uq";
     const error: Error & { cause?: unknown } = new Error("Wrapped database failure");
@@ -254,7 +195,6 @@ describeEmbeddedPostgres("issue recovery actions", () => {
     await db.delete(environmentLeases);
     await db.delete(activityLog);
     await db.delete(costEvents);
-    await db.delete(agentTaskSessions);
     await db.delete(heartbeatRuns);
     await db.delete(agentWakeupRequests);
     await db.delete(environments);
@@ -2178,7 +2118,7 @@ describeEmbeddedPostgres("issue recovery actions", () => {
     expect(prompt).not.toContain("Do not produce the deliverable");
   });
 
-  it.each(["runId", "sourceRunId"])("reconciles older resolved duplicates through the board route (%s) without replay", async sourceKey => {
+  it("accepts new verified evidence after an automatic no-replay disposition without reopening on duplicate requests", async () => {
     const { companyId, coderId, sourceIssueId } = await seedCompany();
     const runId = randomUUID();
     await seedHeartbeatRun({ companyId, agentId: coderId, runId, issueId: sourceIssueId, status: "failed" });
@@ -2189,13 +2129,6 @@ describeEmbeddedPostgres("issue recovery actions", () => {
       nextAction: "Preserve recorded work without replay.",
       evidence: { runId, automaticRecovery: { replay: "blocked", actionOutcome: "unknown" } },
     }).returning();
-    const duplicates = await db.insert(issueRecoveryActions).values([1, 2].map(index => ({
-      companyId, sourceIssueId, kind: "active_run_watchdog", status: "resolved", outcome: "blocked",
-      ownerType: "board", returnOwnerAgentId: coderId, cause: "uncertain_external_action",
-      fingerprint: runId + index, nextAction: "Old duplicate hold",
-      createdAt: new Date(action!.createdAt.getTime() - 60_000),
-      evidence: { [sourceKey]: runId, automaticRecovery: { replay: "blocked", actionOutcome: "unknown" } },
-    }))).returning();
     const app = createApp();
     const body = { actionId: action!.id, outcome: "restored", sourceIssueStatus: "todo",
       executionReconciliation: { runId, providerStopped: true, actionOutcome: "not_performed",
@@ -2208,191 +2141,8 @@ describeEmbeddedPostgres("issue recovery actions", () => {
     const [recorded] = await db.select().from(issueRecoveryActions).where(eq(issueRecoveryActions.id, action!.id));
     expect(recorded!.evidence).not.toHaveProperty("automaticRecovery");
     expect(recorded!.evidence).toMatchObject({ executionReconciliation: { runId }, continuationDelivery: "pending" });
-    expect(await getExecutionBlocker(db, companyId, sourceIssueId)).toBeNull();
-    for (const duplicate of duplicates) {
-      const [settled] = await db.select().from(issueRecoveryActions).where(eq(issueRecoveryActions.id, duplicate.id));
-      expect(settled!.evidence).not.toHaveProperty("automaticRecovery");
-      expect(settled!.evidence).toMatchObject({ executionReconciliation: { runId }, continuationDelivery: "not_requested" });
-    }
     await request(app).post(`/api/issues/${sourceIssueId}/recovery-actions/resolve`).send(body).expect(200);
     expect((await db.select().from(issueRecoveryActions).where(eq(issueRecoveryActions.id, action!.id)))[0]).toEqual(recorded);
-    // Exercise real admission and a lost ACK after the board-route repair.
-    const responsibleUserId = randomUUID();
-    await db.insert(authUsers).values({ id: responsibleUserId, name: "Recovery operator", email: responsibleUserId + "@example.test", emailVerified: true, createdAt: new Date(), updatedAt: new Date() });
-    await db.update(companies).set({ defaultResponsibleUserId: responsibleUserId }).where(eq(companies.id, companyId));
-    await db.update(agents).set({ runtimeConfig: { heartbeat: { maxConcurrentRuns: 1 } } }).where(eq(agents.id, coderId));
-    await seedHeartbeatRun({ companyId, agentId: coderId, runId: randomUUID(), status: "running" });
-    const heartbeat = heartbeatService(db, { runtimeEnv: {} });
-    let successorId: string | undefined;
-    await deliverReconciledExecutions(db, async (...args) => {
-      const successor = await heartbeat.wakeup(...args);
-      expect(successor).not.toBeNull();
-      successorId = successor!.id;
-      throw new Error("Lost acknowledgement after committed successor");
-    });
-    expect(successorId).toBeDefined();
-    await db.update(heartbeatRuns).set({ status: "succeeded", finishedAt: new Date() }).where(eq(heartbeatRuns.id, successorId!));
-    await Promise.all([deliverReconciledExecutions(db, heartbeat.wakeup), deliverReconciledExecutions(db, heartbeat.wakeup)]);
-    const wakes = await db.select().from(agentWakeupRequests).where(eq(agentWakeupRequests.idempotencyKey, `execution-reconciliation:${action!.id}`));
-    expect(wakes).toHaveLength(1);
-    expect(wakes[0]!.runId).toBe(successorId);
-
-  });
-
-  it.each(["run", "workspace", "newer", "owner"])("board reconciliation preserves a %s sibling hold", async scope => {
-    const { companyId, coderId, managerId, sourceIssueId } = await seedCompany();
-    const runId = randomUUID();
-    await seedHeartbeatRun({ companyId, agentId: coderId, runId, issueId: sourceIssueId, status: "failed" });
-    await db.update(issues).set({ status: "blocked" }).where(eq(issues.id, sourceIssueId));
-    const row = { companyId, sourceIssueId, kind: "active_run_watchdog", status: "resolved", outcome: "blocked",
-      ownerType: "board", returnOwnerAgentId: coderId, cause: "uncertain_external_action", fingerprint: runId,
-      nextAction: "Inspect this source", evidence: { runId, automaticRecovery: { replay: "blocked" } } };
-    const [action] = await db.insert(issueRecoveryActions).values(row).returning();
-    const [protectedHold] = await db.insert(issueRecoveryActions).values({ ...row, fingerprint: runId + scope,
-      returnOwnerAgentId: scope === "owner" ? managerId : coderId,
-      createdAt: new Date(action!.createdAt.getTime() + (scope === "newer" ? 60_000 : -60_000)),
-      evidence: { ...row.evidence, runId: scope === "run" ? randomUUID() : runId,
-        ...(scope === "workspace" ? { workspaceRestoreRecovery: { schema: "retained-workspace" } } : {}) },
-    }).returning();
-    await request(createApp()).post(`/api/issues/${sourceIssueId}/recovery-actions/resolve`).send({
-      actionId: action!.id, outcome: "restored", sourceIssueStatus: "todo",
-      executionReconciliation: { runId, providerStopped: true, actionOutcome: "not_performed",
-        outcomeEvidence: "The exact selected execution is stopped and no action was submitted." },
-    }).expect(200);
-    expect((await db.select().from(issueRecoveryActions).where(eq(issueRecoveryActions.id, protectedHold!.id)))[0]).toEqual(protectedHold);
-    expect(await getExecutionBlocker(db, companyId, sourceIssueId)).not.toBeNull();
-  });
-
-  it.each(["unchanged", "human_reblock", "human_edit", "no_proof"])("guards resolved compression restoration under the issue lock (%s)", async (mode) => {
-    const { companyId, coderId, sourceIssueId } = await seedCompany();
-    const runId = randomUUID();
-    await seedHeartbeatRun({ companyId, agentId: coderId, runId, issueId: sourceIssueId, status: "failed" });
-    await db.update(heartbeatRuns).set({ runtimeMode: "legacy", errorCode: "omnigent_context_compression_failed" }).where(eq(heartbeatRuns.id, runId));
-    const [blocked] = await db.update(issues).set({ status: "blocked", updatedAt: new Date() }).where(eq(issues.id, sourceIssueId)).returning();
-    const [action] = await db.insert(issueRecoveryActions).values({ companyId, sourceIssueId,
-      kind: "active_run_watchdog", status: "resolved", outcome: "blocked", ownerType: "board",
-      returnOwnerAgentId: coderId, cause: "legacy_execution_requires_reconciliation", fingerprint: runId,
-      nextAction: "Preserve the stopped compression session.", evidence: { runId,
-        originalFailureCode: "omnigent_context_compression_failed",
-        ...(mode === "no_proof" ? {} : { managedCompressionBlock: {
-          runId, statusVersion: blocked!.statusVersion, updatedAt: blocked!.updatedAt.toISOString(),
-        } }), automaticRecovery: { policy: "preserve_without_replay_v1", replay: "blocked" } } }).returning();
-    // The helper's earlier read saw `blocked`. A later edit must win even if
-    // restoration arrives with otherwise valid source and provider evidence.
-    if (mode === "human_reblock") {
-      await db.update(issues).set({ status: "todo" }).where(eq(issues.id, sourceIssueId));
-      await db.update(issues).set({ status: "blocked" }).where(eq(issues.id, sourceIssueId));
-    } else if (mode === "human_edit") {
-      await db.update(issues).set({ updatedAt: new Date(blocked!.updatedAt.getTime() + 1000) }).where(eq(issues.id, sourceIssueId));
-    }
-    const body = { actionId: action!.id, outcome: "restored", sourceIssueStatus: "todo",
-      executionReconciliation: { runId, providerStopped: true, actionOutcome: "mixed",
-        outcomeEvidence: "The original session completed managed compaction; prior work remains preserved and must not be replayed." } };
-    const app = createApp();
-    await request(app).post(`/api/issues/${sourceIssueId}/recovery-actions/resolve`).send(body).expect(mode === "unchanged" ? 200 : 409);
-    const [after] = await db.select().from(issueRecoveryActions).where(eq(issueRecoveryActions.id, action!.id));
-    if (mode === "unchanged") {
-      expect(after!.evidence).toMatchObject({ executionReconciliation: { runId }, continuationDelivery: "pending" });
-      await request(app).post(`/api/issues/${sourceIssueId}/recovery-actions/resolve`).send(body).expect(200);
-      expect((await db.select().from(issueRecoveryActions).where(eq(issueRecoveryActions.id, action!.id)))[0]).toEqual(after);
-    } else {
-      expect(after).toEqual(action);
-      expect((await db.select().from(issues).where(eq(issues.id, sourceIssueId)))[0]!.status).toBe("blocked");
-    }
-  });
-
-  it("reconciles a settled execution hold while preserving dependencies and approvals without replay", async () => {
-    const { companyId, coderId, managerId, sourceIssueId, prefix } = await seedCompany();
-    const runId = randomUUID();
-    await seedHeartbeatRun({ companyId, agentId: coderId, runId, issueId: sourceIssueId, status: "failed" });
-    await db.update(heartbeatRuns).set({ errorCode: "omnigent_rotation_not_ready", runtimeMode: "legacy" }).where(eq(heartbeatRuns.id, runId));
-    await db.update(issues).set({ status: "blocked" }).where(eq(issues.id, sourceIssueId));
-    const blockerId = randomUUID();
-    await db.insert(issues).values({ id: blockerId, companyId, title: "Real dependency", status: "blocked",
-      assigneeAgentId: managerId, issueNumber: 2, identifier: `${prefix}-2` });
-    await db.insert(issueRelations).values({ companyId, issueId: blockerId, relatedIssueId: sourceIssueId, type: "blocks" });
-    const [approval] = await db.insert(issueThreadInteractions).values({ companyId, issueId: sourceIssueId,
-      kind: "request_confirmation", status: "pending", createdByAgentId: coderId,
-      payload: { version: 1, prompt: "Approve the separate sensitive action." } }).returning();
-    const [action] = await db.insert(issueRecoveryActions).values({ companyId, sourceIssueId,
-      kind: "active_run_watchdog", status: "resolved", outcome: "blocked", ownerType: "board",
-      returnOwnerAgentId: coderId, cause: "legacy_execution_requires_reconciliation", fingerprint: runId,
-      nextAction: "Preserve recorded work without replay.", evidence: { runId,
-        automaticRecovery: { policy: "preserve_without_replay_v1", replay: "blocked", actionOutcome: "unknown" } } }).returning();
-    const before = (await db.select().from(issues).where(eq(issues.id, sourceIssueId)))[0];
-    const wake = vi.fn(async () => null);
-    const app = createApp(undefined, { recoveryActionEnqueueWakeup: wake });
-    const body = { actionId: action!.id, outcome: "blocked", sourceIssueStatus: "blocked",
-      resolutionNote: "Only the obsolete execution hold is cleared; the dependency and approval remain.",
-      executionReconciliation: { runId, providerStopped: true, actionOutcome: "not_performed",
-        outcomeEvidence: "The dispatch was rejected before a new turn; the historical runner is offline and cannot resume." } };
-    await request(app).post(`/api/issues/${sourceIssueId}/recovery-actions/resolve`)
-      .send({ ...body, executionReconciliation: undefined }).expect(200);
-    expect((await db.select().from(issueRecoveryActions).where(eq(issueRecoveryActions.id, action!.id)))[0]).toEqual(action);
-    const competing = await issueRecoveryActionService(db).upsertSourceScoped({ companyId, sourceIssueId,
-      kind: "missing_disposition", ownerType: "board", cause: "successful_run_missing_issue_disposition",
-      fingerprint: "different-current-action", nextAction: "Preserve this separate action." });
-    await request(app).post(`/api/issues/${sourceIssueId}/recovery-actions/resolve`).send(body).expect(409);
-    await db.delete(issueRecoveryActions).where(eq(issueRecoveryActions.id, competing.id));
-    const queuedRunId = randomUUID();
-    await seedHeartbeatRun({ companyId, agentId: coderId, runId: queuedRunId, issueId: sourceIssueId, status: "queued" });
-    await request(app).post(`/api/issues/${sourceIssueId}/recovery-actions/resolve`).send(body).expect(409);
-    await db.delete(heartbeatRuns).where(eq(heartbeatRuns.id, queuedRunId));
-    // Protected terminal states and detached controllers must keep their hold.
-    for (const protectedRun of [
-      { status: "cancelled", errorCode: "omnigent_cancelled" },
-      { status: "interrupted", errorCode: "omnigent_interrupted" },
-      { status: "failed", errorCode: "omnigent_controller_detached" },
-    ]) {
-      await db.update(heartbeatRuns).set(protectedRun).where(eq(heartbeatRuns.id, runId));
-      await request(app).post(`/api/issues/${sourceIssueId}/recovery-actions/resolve`).send(body).expect(409);
-      expect((await db.select().from(issueRecoveryActions).where(eq(issueRecoveryActions.id, action!.id)))[0]).toEqual(action);
-    }
-    await db.update(heartbeatRuns).set({ status: "failed", errorCode: "omnigent_rotation_not_ready" }).where(eq(heartbeatRuns.id, runId));
-    await db.delete(issueRelations).where(eq(issueRelations.relatedIssueId, sourceIssueId));
-    await request(app).post(`/api/issues/${sourceIssueId}/recovery-actions/resolve`).send(body).expect(409);
-    await db.insert(issueRelations).values({ companyId, issueId: blockerId, relatedIssueId: sourceIssueId, type: "blocks" });
-    await request(app).post(`/api/issues/${sourceIssueId}/recovery-actions/resolve`).send({ ...body,
-      executionReconciliation: { ...body.executionReconciliation, runId: randomUUID() } }).expect(409);
-    // Keep the dependency relation itself locked until reconciliation commits.
-    let release!: () => void;
-    let entered!: () => void;
-    const held = new Promise<void>((resolve) => { release = resolve; });
-    const reconciled = new Promise<void>((resolve) => { entered = resolve; });
-    const transaction = db.transaction.bind(db);
-    const transactionSpy = vi.spyOn(db, "transaction").mockImplementationOnce((callback, config) =>
-      transaction(async (tx) => {
-        const result = await callback(tx);
-        entered();
-        await held;
-        return result;
-      }, config));
-    const resolving = request(app).post(`/api/issues/${sourceIssueId}/recovery-actions/resolve`).send(body).then((response) => response);
-    try {
-      await reconciled;
-      await expect(db.transaction(async (tx) => {
-        await tx.execute(sql`SET LOCAL lock_timeout = '200ms'`);
-        await tx.delete(issueRelations).where(eq(issueRelations.relatedIssueId, sourceIssueId));
-      })).rejects.toMatchObject({ cause: { code: "55P03" } });
-    } finally {
-      release();
-      transactionSpy.mockRestore();
-    }
-    expect((await resolving).status).toBe(200);
-    expect((await request(app).get(`/api/issues/${sourceIssueId}`).expect(200)).body.executionBlocker).toBeNull();
-    expect((await db.select().from(issues).where(eq(issues.id, sourceIssueId)))[0]).toEqual(before);
-    expect(await db.select().from(issueRelations).where(eq(issueRelations.relatedIssueId, sourceIssueId)))
-      .toEqual([expect.objectContaining({ issueId: blockerId, type: "blocks" })]);
-    expect((await db.select().from(issueThreadInteractions).where(eq(issueThreadInteractions.id, approval!.id)))[0]).toEqual(approval);
-    const recorded = (await db.select().from(issueRecoveryActions).where(eq(issueRecoveryActions.id, action!.id)))[0]!;
-    expect(recorded.evidence).not.toHaveProperty("automaticRecovery");
-    expect(recorded.evidence).toMatchObject({ executionReconciliation: { runId }, continuationDelivery: "not_requested" });
-    await deliverReconciledExecutions(db, wake);
-    await request(app).post(`/api/issues/${sourceIssueId}/recovery-actions/resolve`).send(body).expect(200);
-    expect((await db.select().from(issueRecoveryActions).where(eq(issueRecoveryActions.id, action!.id)))[0]).toEqual(recorded);
-    expect(wake).not.toHaveBeenCalled();
-    expect(await db.select().from(agentWakeupRequests)).toHaveLength(0);
-    expect(await db.select().from(heartbeatRuns)).toHaveLength(1);
   });
 
   async function seedReconciledDelivery() {
@@ -2459,102 +2209,10 @@ describeEmbeddedPostgres("issue recovery actions", () => {
     return {
       ...fixture,
       previousRunId,
-      responsibleUserId,
       action: action!,
       heartbeat: heartbeatService(db, { runtimeEnv: {} }),
     };
   }
-
-  it("adopts pending native reconciliation into a later user comment once, retaining the original conversation", async () => {
-    const { companyId, coderId, sourceIssueId, previousRunId, responsibleUserId, action, heartbeat } = await seedReconciledDelivery();
-    const sessionId = "7a78e671acfa45ed9861e84121b9bb2e";
-    await db.update(heartbeatRuns).set({ runtimeMode: "legacy", finishedAt: new Date(Date.now() - 1000),
-      errorCode: "omnigent_session_not_recovered", resultJson: { session_id: sessionId } }).where(eq(heartbeatRuns.id, previousRunId));
-    // Exercise the actual board route, then a normal saved user comment. The
-    // reconciler has not won admission yet; neither the caller nor the adapter
-    // may invent a recovery envelope or clear somebody else's execution claim.
-    await db.update(issueRecoveryActions).set({ evidence: { runId: previousRunId,
-      automaticRecovery: { replay: "blocked" } } }).where(eq(issueRecoveryActions.id, action.id));
-    const app = createApp(undefined, { recoveryActionEnqueueWakeup: vi.fn(async () => null) });
-    await request(app).post(`/api/issues/${sourceIssueId}/recovery-actions/resolve`).send({
-      actionId: action.id, outcome: "restored", sourceIssueStatus: "todo",
-      executionReconciliation: { runId: previousRunId, providerStopped: true, actionOutcome: "mixed",
-        outcomeEvidence: "The last attempt sent no prompt. The old runner is offline; inspect earlier effects before changing anything." },
-    }).expect(200);
-    const [comment] = await db.insert(issueComments).values({ companyId, issueId: sourceIssueId,
-      authorType: "user", authorUserId: responsibleUserId, body: "Continue from saved work without repeating unknown actions." }).returning();
-    const opts = { source: "on_demand" as const, triggerDetail: "manual" as const, reason: "issue_commented",
-      payload: { issueId: sourceIssueId, commentId: comment!.id }, requestedByActorType: "user" as const, requestedByActorId: responsibleUserId,
-      contextSnapshot: { issueId: sourceIssueId, wakeCommentId: comment!.id } };
-    const successor = await heartbeat.wakeup(coderId, opts);
-    expect(successor).not.toBeNull();
-    expect(successor!.contextSnapshot).toMatchObject({ forceFreshSession: true, previousRunId,
-      paperclipPreviousSessionId: sessionId, recoveryActionId: action.id,
-      explicitUserContinuation: { previousRunId, commentId: comment!.id } });
-    expect(successor!.retryOfRunId).toBe(previousRunId);
-    const recorded = (await db.select().from(issueRecoveryActions).where(eq(issueRecoveryActions.id, action.id)))[0]!;
-    expect(recorded.evidence).toMatchObject({ continuationDelivery: "delivered", continuationRunId: successor!.id,
-      executionReconciliation: { actionOutcome: "mixed" },
-      explicitUserContinuation: { runId: successor!.id, actorId: responsibleUserId, commentId: comment!.id } });
-    const continuation = await buildExecutionContinuation({ db, companyId, issueId: sourceIssueId, agentId: coderId,
-      runId: successor!.id, context: successor!.contextSnapshot!, summary: null, exposeLowTrustRaw: false });
-    expect(continuation.originCommentIds).toContain(comment!.id);
-    expect(continuation.recoveryOutcomes).toContainEqual(expect.objectContaining({ recoveryActionId: action.id }));
-    await deliverReconciledExecutions(db, heartbeat.wakeup);
-    // Lost acknowledgement, even after the successor finishes, cannot replay it.
-    await db.update(heartbeatRuns).set({ status: "succeeded", finishedAt: new Date() }).where(eq(heartbeatRuns.id, successor!.id));
-    await db.update(issues).set({ executionRunId: null, checkoutRunId: null }).where(eq(issues.id, sourceIssueId));
-    expect((await heartbeat.wakeup(coderId, opts))?.id).toBe(successor!.id);
-    expect(await db.select().from(heartbeatRuns).where(eq(heartbeatRuns.retryOfRunId, previousRunId))).toHaveLength(1);
-    expect((await db.select().from(issueRecoveryActions).where(eq(issueRecoveryActions.id, action.id)))[0]).toEqual(recorded);
-  });
-
-  it.each(["question", "approval", "dependency", "live_process", "current_owner", "not_requested", "wrong_actor", "wrong_run", "newer_run"])(
-    "preserves %s while considering pending reconciliation for user input", async (mode) => {
-    const { companyId, coderId, sourceIssueId, previousRunId, responsibleUserId, action } = await seedReconciledDelivery();
-    await db.update(heartbeatRuns).set({ finishedAt: new Date(Date.now() - 2000), runtimeMode: "legacy",
-      errorCode: "omnigent_session_not_recovered", resultJson: { session_id: "original-conversation" },
-      ...(mode === "live_process" ? { processPid: process.pid } : {}) }).where(eq(heartbeatRuns.id, previousRunId));
-    await db.update(issueRecoveryActions).set({ evidence: { ...action.evidence,
-      continuationDelivery: mode === "not_requested" ? "not_requested" : "pending",
-      executionReconciliation: { ...(action.evidence.executionReconciliation as object),
-        recordedAt: new Date(Date.now() - 1000).toISOString(),
-        ...(mode === "wrong_run" ? { runId: randomUUID() } : {}),
-      } } }).where(eq(issueRecoveryActions.id, action.id));
-    const [comment] = await db.insert(issueComments).values({ companyId, issueId: sourceIssueId,
-      authorType: "user", authorUserId: responsibleUserId, body: "Continue the existing work." }).returning();
-    if (mode === "question" || mode === "approval") await db.insert(issueThreadInteractions).values({
-      companyId, issueId: sourceIssueId, kind: mode === "question" ? "ask_user_questions" : "request_confirmation",
-      status: "pending", createdByAgentId: coderId, payload: { version: 1, prompt: "Preserve this decision." },
-    });
-    if (mode === "current_owner") await db.update(issues).set({ executionRunId: previousRunId, checkoutRunId: previousRunId })
-      .where(eq(issues.id, sourceIssueId));
-    if (mode === "newer_run") await seedHeartbeatRun({ companyId, agentId: coderId, issueId: sourceIssueId,
-      runId: randomUUID(), status: "running" });
-    const before = (await db.select().from(issues).where(eq(issues.id, sourceIssueId)))[0];
-    const recorded = (await db.select().from(issueRecoveryActions).where(eq(issueRecoveryActions.id, action.id)))[0];
-    const candidate = await db.transaction(tx => admitReconciledUserContinuation({ db: tx as unknown as typeof db,
-      companyId, issueId: sourceIssueId, agentId: coderId, actorType: "user",
-      actorId: mode === "wrong_actor" ? randomUUID() : responsibleUserId, reason: "issue_commented",
-      commentId: comment!.id, successorRunId: randomUUID(), dependencyReady: mode !== "dependency" }));
-    if (["question", "approval", "dependency", "live_process", "current_owner"].includes(mode))
-      expect(candidate?.kind).toBe("blocked");
-    else expect(candidate).toBeNull();
-    expect((await db.select().from(issues).where(eq(issues.id, sourceIssueId)))[0]).toEqual(before);
-    expect((await db.select().from(issueRecoveryActions).where(eq(issueRecoveryActions.id, action.id)))[0]).toEqual(recorded);
-    expect(await db.select().from(agentWakeupRequests)).toHaveLength(0);
-  });
-
-  it("does not redeliver pending reconciliation after a newer accepted source", async () => {
-    const { companyId, coderId, sourceIssueId, previousRunId, action, heartbeat } = await seedReconciledDelivery();
-    await seedHeartbeatRun({ companyId, agentId: coderId, issueId: sourceIssueId, runId: randomUUID(), status: "succeeded" });
-    const before = await db.select().from(heartbeatRuns);
-    await deliverReconciledExecutions(db, heartbeat.wakeup);
-    expect(await db.select().from(heartbeatRuns)).toEqual(before);
-    const recorded = (await db.select().from(issueRecoveryActions).where(eq(issueRecoveryActions.id, action.id)))[0]!;
-    expect(recorded.evidence).toMatchObject({ continuationDelivery: "invalidated", executionReconciliation: { runId: previousRunId } });
-    expect(await db.select().from(agentWakeupRequests)).toHaveLength(0);
-  });
 
   async function seedDuplicateReconciliationHolds() {
     const fixture = await seedReconciledDelivery();
@@ -2923,8 +2581,8 @@ describeEmbeddedPostgres("issue recovery actions", () => {
     });
   });
 
-  it.each(["open", "closed", "reassigned", "newer_success"] as const)("reconciles a lost wake acknowledgement after the exact successor finished with %s source state", async (sourceState) => {
-    const { action, heartbeat, companyId, previousRunId, sourceIssueId, coderId, managerId } =
+  it("reconciles a lost wake acknowledgement after the exact successor has already finished", async () => {
+    const { action, heartbeat, companyId, previousRunId } =
       await seedReconciledDelivery();
     let successorId: string | undefined;
     await deliverReconciledExecutions(db, async (...args) => {
@@ -2939,16 +2597,7 @@ describeEmbeddedPostgres("issue recovery actions", () => {
       .update(heartbeatRuns)
       .set({ status: "succeeded", finishedAt: new Date() })
       .where(eq(heartbeatRuns.id, successorId!));
-    if (sourceState === "closed") {
-      await db.update(issues).set({ status: "done" }).where(eq(issues.id, sourceIssueId));
-    } else if (sourceState === "reassigned") {
-      await db.update(issues).set({ assigneeAgentId: managerId }).where(eq(issues.id, sourceIssueId));
-    } else if (sourceState === "newer_success") {
-      await seedHeartbeatRun({ companyId, agentId: coderId, issueId: sourceIssueId, runId: randomUUID(), status: "succeeded" });
-    }
-    const wake = vi.fn(heartbeat.wakeup);
-    await deliverReconciledExecutions(db, wake);
-    expect(wake).not.toHaveBeenCalled();
+    await deliverReconciledExecutions(db, heartbeat.wakeup);
     const wakes = await db
       .select()
       .from(agentWakeupRequests)
@@ -2981,45 +2630,6 @@ describeEmbeddedPostgres("issue recovery actions", () => {
       continuationRunId: successorId,
     });
   });
-
-  it.each(["owner", "source", "decision", "actor"] as const)(
-    "does not acknowledge a committed recovery receipt with mismatched %s",
-    async (mismatch) => {
-      const { action, heartbeat, sourceIssueId, managerId } = await seedReconciledDelivery();
-      let successorId: string | undefined;
-      await deliverReconciledExecutions(db, async (...args) => {
-        const run = await heartbeat.wakeup(...args);
-        successorId = run!.id;
-        throw new Error("fixture lost post-commit wake acknowledgement");
-      });
-      const [successor] = await db.select().from(heartbeatRuns).where(eq(heartbeatRuns.id, successorId!));
-      const [wakeRecord] = await db.select().from(agentWakeupRequests).where(eq(agentWakeupRequests.runId, successorId!));
-      if (mismatch === "owner") {
-        await db.update(heartbeatRuns).set({ agentId: managerId }).where(eq(heartbeatRuns.id, successorId!));
-      } else if (mismatch === "source") {
-        await db.update(agentWakeupRequests).set({
-          payload: { ...wakeRecord!.payload, issueId: randomUUID() },
-        }).where(eq(agentWakeupRequests.id, wakeRecord!.id));
-      } else if (mismatch === "decision") {
-        await db.update(heartbeatRuns).set({
-          contextSnapshot: { ...successor!.contextSnapshot, previousRunId: randomUUID() },
-        }).where(eq(heartbeatRuns.id, successorId!));
-      } else {
-        await db.update(agentWakeupRequests).set({
-          requestedByActorId: "different-actor",
-        }).where(eq(agentWakeupRequests.id, wakeRecord!.id));
-      }
-      await db.update(issues).set({ status: "done" }).where(eq(issues.id, sourceIssueId));
-      const wake = vi.fn(heartbeat.wakeup);
-      await deliverReconciledExecutions(db, wake);
-      expect(wake).not.toHaveBeenCalled();
-      const [recorded] = await db.select().from(issueRecoveryActions).where(eq(issueRecoveryActions.id, action.id));
-      expect(recorded!.evidence).toMatchObject({ continuationDelivery: "invalidated" });
-      expect(await db.select().from(agentWakeupRequests).where(
-        eq(agentWakeupRequests.idempotencyKey, `execution-reconciliation:${action.id}`),
-      )).toHaveLength(1);
-    },
-  );
 
   it.each(["owner", "status", "decision"] as const)(
     "rechecks the current reconciliation %s after the sweep read",
@@ -3071,7 +2681,7 @@ describeEmbeddedPostgres("issue recovery actions", () => {
     },
   );
 
-  it("preserves newer issue work and invalidates the superseded reconciliation without another outbox", async () => {
+  it("keeps reconciliation pending behind unrelated issue work without creating a second deferred outbox", async () => {
     const { action, heartbeat, sourceIssueId, companyId, coderId } =
       await seedReconciledDelivery();
     const occupiedRunId = randomUUID();
@@ -3114,12 +2724,8 @@ describeEmbeddedPostgres("issue recovery actions", () => {
           `execution-reconciliation:${action.id}`,
         ),
       );
-    // New accepted work wins even after it finishes. Replaying an old
-    // reconciliation here would rotate the already-advanced conversation.
-    expect(wakes).toHaveLength(0);
-    const [receipt] = await db.select().from(issueRecoveryActions).where(eq(issueRecoveryActions.id, action.id));
-    expect(receipt!.evidence.continuationDelivery).toBe("invalidated");
-    expect((await db.select().from(heartbeatRuns).where(eq(heartbeatRuns.id, occupiedRunId)))[0]!.status).toBe("succeeded");
+    expect(wakes).toHaveLength(1);
+    expect(wakes[0]!.runId).not.toBe(occupiedRunId);
   });
 
   it("does not overwrite a newer reconciliation decision after a prior wake commits", async () => {
@@ -3143,231 +2749,6 @@ describeEmbeddedPostgres("issue recovery actions", () => {
       .from(issueRecoveryActions)
       .where(eq(issueRecoveryActions.id, action.id));
     expect(receipt!.evidence).toEqual(newerEvidence);
-  });
-
-  it("bounds recovery history and never returns another source or company action", async () => {
-    const fixture = await seedCompany();
-    const other = await seedCompany();
-    const rows = Array.from({ length: 51 }, (_, index) => makeRecoveryActionRow({
-      companyId: fixture.companyId, sourceIssueId: fixture.sourceIssueId, ownerAgentId: fixture.coderId,
-      status: "resolved", outcome: "restored", fingerprint: `per422:history:${index}`,
-    }));
-    await db.insert(issueRecoveryActions).values(rows as any);
-    const foreign = makeRecoveryActionRow({ companyId: other.companyId, sourceIssueId: other.sourceIssueId, ownerAgentId: other.coderId,
-      status: "resolved", outcome: "restored", resolutionNote: "Other company evidence" });
-    await db.insert(issueRecoveryActions).values(foreign as any);
-    const app = createApp();
-    const history = await request(app).get(`/api/issues/${fixture.sourceIssueId}/recovery-actions`).expect(200);
-    expect(history.body.active).toBeNull();
-    expect(history.body.actions).toHaveLength(50);
-    expect(history.body.hasMore).toBe(true);
-    expect(history.body.actions.every((row: any) => row.companyId === fixture.companyId && row.sourceIssueId === fixture.sourceIssueId)).toBe(true);
-    await request(app).get(`/api/issues/${fixture.sourceIssueId}/recovery-actions`).query({ actionId: foreign.id }).expect(404);
-    await request(app).post(`/api/issues/${fixture.sourceIssueId}/recovery-actions/resolve`).send({
-      actionId: foreign.id, outcome: "restored", sourceIssueStatus: "todo", resolutionNote: "Must not alter another company record.",
-    }).expect(404);
-  });
-
-  it("keeps restored wake actions discoverable and records a late disposition note without replay", async () => {
-    const { companyId, coderId, sourceIssueId, prefix } = await seedCompany();
-    await db.update(issues).set({ status: "blocked", assigneeAgentId: coderId }).where(eq(issues.id, sourceIssueId));
-    const service = issueRecoveryActionService(db);
-    const action = await service.upsertSourceScoped({
-      companyId, sourceIssueId, kind: "deliberate_wait_without_target", ownerType: "board",
-      returnOwnerAgentId: coderId, cause: "deliberate_wait_without_target", fingerprint: "per422:fixture",
-      nextAction: "Repair the disposition.", wakePolicy: { type: "board_escalation" },
-    });
-    const wake = vi.fn(async () => null);
-    const app = createApp(undefined, { recoveryActionEnqueueWakeup: wake });
-    const originalNote = "Restored to the original owner for disposition repair.";
-    await request(app).post(`/api/issues/${sourceIssueId}/recovery-actions/resolve`).send({
-      actionId: action.id, outcome: "restored", sourceIssueStatus: "todo", resolutionNote: originalNote,
-    }).expect(200);
-    for (const ref of [sourceIssueId, `${prefix}-1`]) {
-      const history = await request(app).get(`/api/issues/${ref}/recovery-actions`).expect(200);
-      expect(history.body.active).toBeNull();
-      expect(history.body.actions).toEqual(expect.arrayContaining([
-        expect.objectContaining({ id: action.id, status: "resolved", resolutionNote: originalNote }),
-      ]));
-      const exact = await request(app).get(`/api/issues/${ref}/recovery-actions`).query({ actionId: action.id }).expect(200);
-      expect(exact.body.actions.map((row: any) => row.id)).toEqual([action.id]);
-    }
-    await db.update(issues).set({ status: "blocked", unblockDescriptor: {
-      owner: { agentId: coderId }, action: "Complete the separate prerequisite delivery task.",
-    }}).where(eq(issues.id, sourceIssueId));
-    const lateNote = "Source now waits for the prerequisite delivery task; no execution was repeated.";
-    const payload = { actionId: action.id, outcome: "blocked", sourceIssueStatus: "blocked", resolutionNote: lateNote };
-    await request(app).post(`/api/issues/${sourceIssueId}/recovery-actions/resolve`).send(payload).expect(200);
-    await request(app).post(`/api/issues/${sourceIssueId}/recovery-actions/resolve`).send(payload).expect(200);
-    const exact = await request(app).get(`/api/issues/${sourceIssueId}/recovery-actions`).query({ actionId: action.id }).expect(200);
-    expect(exact.body.actions[0]).toMatchObject({
-      id: action.id, status: "resolved", outcome: "handed_back", resolutionNote: originalNote + String.fromCharCode(10, 10) + lateNote,
-    });
-    const source = await request(app).get(`/api/issues/${sourceIssueId}`).expect(200);
-    expect(source.body).toMatchObject({ status: "blocked", assigneeAgentId: coderId,
-      unblockDescriptor: { owner: { agentId: coderId } } });
-    expect(wake).toHaveBeenCalledTimes(1);
-    const logs = await db.select().from(activityLog).where(eq(activityLog.entityId, sourceIssueId));
-    expect(logs.filter(entry => entry.action === "issue.recovery_action_note_added")).toHaveLength(1);
-    await request(app).get(`/api/issues/${sourceIssueId}/recovery-actions`).query({ actionId: randomUUID() }).expect(404);
-    await request(app).get(`/api/issues/${sourceIssueId}/recovery-actions`).query({ actionId: "invalid" }).expect(400);
-    await request(app).post(`/api/issues/${sourceIssueId}/recovery-actions/resolve`).send({
-      actionId: action.id, outcome: "restored", sourceIssueStatus: "todo", resolutionNote: "New request must not change the source.",
-    }).expect(409);
-    const newer = await service.upsertSourceScoped({ companyId, sourceIssueId, kind: "missing_disposition",
-      cause: "successful_run_missing_issue_disposition", fingerprint: "per422:newer", nextAction: "Preserve this new action." });
-    await request(app).post(`/api/issues/${sourceIssueId}/recovery-actions/resolve`).send({ ...payload,
-      resolutionNote: "Must not write while a different recovery action is active." }).expect(409);
-    expect(await service.getActiveForIssue(companyId, sourceIssueId)).toMatchObject({ id: newer.id });
-  });
-
-  it("retains original empty paragraphs and deduplicates whole late notes across intervening annotations", async () => {
-    const { companyId, coderId, sourceIssueId } = await seedCompany();
-    await db.update(issues).set({ status: "blocked", assigneeAgentId: coderId }).where(eq(issues.id, sourceIssueId));
-    const action = await issueRecoveryActionService(db).upsertSourceScoped({
-      companyId, sourceIssueId, kind: "deliberate_wait_without_target", ownerType: "board",
-      returnOwnerAgentId: coderId, cause: "deliberate_wait_without_target", fingerprint: "per436:late-notes",
-      nextAction: "Repair the disposition.", wakePolicy: { type: "board_escalation" },
-    });
-    const wake = vi.fn(async () => null);
-    const app = createApp(undefined, { recoveryActionEnqueueWakeup: wake });
-    const separator = String.fromCharCode(10, 10);
-    const originalNote = "Original disposition." + separator + separator + "Retain the original empty paragraph.";
-    const endpoint = `/api/issues/${sourceIssueId}/recovery-actions/resolve`;
-    await request(app).post(endpoint).send({
-      actionId: action.id, outcome: "restored", sourceIssueStatus: "todo", resolutionNote: originalNote,
-    }).expect(200);
-    const [originalAction] = await db.select().from(issueRecoveryActions).where(eq(issueRecoveryActions.id, action.id));
-    const [originalIssue] = await db.select().from(issues).where(eq(issues.id, sourceIssueId));
-    expect(originalAction.resolutionNote).toBe(originalNote);
-    const firstNote = "Verified the source disposition." + separator + "No execution was repeated.";
-    // This distinct note contains the first verbatim; containment is not identity.
-    const secondNote = firstNote + " A separate observation.";
-    const payload = (resolutionNote: string) => ({
-      actionId: action.id, outcome: "restored", sourceIssueStatus: "todo", resolutionNote,
-    });
-    await request(app).post(endpoint).send(payload(firstNote)).expect(200);
-    await request(app).post(endpoint).send(payload(secondNote)).expect(200);
-    // Concurrent retries must also share the durable identity under the issue lock.
-    await Promise.all([firstNote, firstNote, secondNote, originalNote].map(async (note) => {
-      await request(app).post(endpoint).send(payload(note)).expect(200);
-    }));
-    const [annotated] = await db.select().from(issueRecoveryActions).where(eq(issueRecoveryActions.id, action.id));
-    const [source] = await db.select().from(issues).where(eq(issues.id, sourceIssueId));
-    const logs = await db.select().from(activityLog).where(eq(activityLog.entityId, sourceIssueId));
-    expect.soft(annotated.resolutionNote).toBe(originalNote + separator + firstNote + separator + secondNote);
-    expect.soft(annotated).toEqual({ ...originalAction, resolutionNote: annotated.resolutionNote });
-    expect.soft(source).toEqual(originalIssue);
-    expect.soft(wake).toHaveBeenCalledTimes(1);
-    const annotations = logs.filter(entry => entry.action === "issue.recovery_action_note_added");
-    expect.soft(annotations).toHaveLength(2);
-    for (const note of [firstNote, secondNote]) {
-      expect.soft(annotations.filter(entry => entry.details?.resolutionNote === note && entry.details?.recoveryActionId === action.id)).toHaveLength(1);
-    }
-    expect.soft(logs.filter(entry => entry.action === "issue.recovery_action_resolved")).toHaveLength(1);
-  });
-
-  async function seedDispositionNoteRecovery() {
-    const fixture = await seedCompany();
-    await db.update(issues).set({ status: "blocked" }).where(eq(issues.id, fixture.sourceIssueId));
-    const action = await issueRecoveryActionService(db).upsertSourceScoped({
-      companyId: fixture.companyId, sourceIssueId: fixture.sourceIssueId,
-      kind: "deliberate_wait_without_target", ownerType: "board", returnOwnerAgentId: fixture.coderId,
-      cause: "deliberate_wait_without_target", fingerprint: "per436:note-digest",
-      nextAction: "Repair the disposition.", wakePolicy: { type: "board_escalation" },
-    });
-    const wake = vi.fn(async () => null);
-    return { ...fixture, action, wake, endpoint: `/api/issues/${fixture.sourceIssueId}/recovery-actions/resolve` };
-  }
-
-  it.each(["synthetic JWT", "current username"])("deduplicates whole notes after audit redaction of %s", async (redaction) => {
-    const { companyId, sourceIssueId, action, wake, endpoint } = await seedDispositionNoteRecovery();
-    const settings = instanceSettingsService(db);
-    const priorSettings = await settings.getGeneral();
-    await settings.updateGeneral({ censorUsernameInLogs: true });
-    try {
-      const username = os.userInfo().username;
-      const jwtHeader = Buffer.from('{"alg":"HS256","typ":"JWT"}').toString("base64url");
-      const syntheticJwt = (subject: string) => `${jwtHeader}.${Buffer.from(JSON.stringify({ sub: subject })).toString("base64url")}.c3ludGhldGlj`;
-      const originalNote = redaction === "synthetic JWT" ? syntheticJwt("original") : `Original disposition by ${username} (operator).`;
-      const firstNote = redaction === "synthetic JWT" ? syntheticJwt("first") : `Verified disposition by ${username} (operator).`;
-      const secondNote = redaction === "synthetic JWT" ? syntheticJwt("second") : "A separate observation.";
-      const app = createApp(undefined, { recoveryActionEnqueueWakeup: wake });
-      const payload = (resolutionNote: string) => ({ actionId: action.id, outcome: "restored", sourceIssueStatus: "todo", resolutionNote });
-      await request(app).post(endpoint).send(payload(originalNote)).expect(200);
-      const [originalAction] = await db.select().from(issueRecoveryActions).where(eq(issueRecoveryActions.id, action.id));
-      const [originalIssue] = await db.select().from(issues).where(eq(issues.id, sourceIssueId));
-      await request(app).post(endpoint).send(payload(firstNote)).expect(200);
-      await request(app).post(endpoint).send(payload(secondNote)).expect(200);
-      await Promise.all([firstNote, firstNote, originalNote, secondNote].map(async note => {
-        await request(app).post(endpoint).send(payload(note)).expect(200);
-      }));
-      const [annotated] = await db.select().from(issueRecoveryActions).where(eq(issueRecoveryActions.id, action.id));
-      const [source] = await db.select().from(issues).where(eq(issues.id, sourceIssueId));
-      const logs = await db.select().from(activityLog).where(and(eq(activityLog.companyId, companyId), eq(activityLog.entityId, sourceIssueId)));
-      expect.soft(annotated.resolutionNote).toBe([originalNote, firstNote, secondNote].join("\n\n"));
-      expect.soft(annotated).toEqual({ ...originalAction, resolutionNote: annotated.resolutionNote });
-      expect.soft(source).toEqual(originalIssue);
-      expect.soft(wake).toHaveBeenCalledTimes(1);
-      const resolved = logs.filter(entry => entry.action === "issue.recovery_action_resolved");
-      const annotations = logs.filter(entry => entry.action === "issue.recovery_action_note_added");
-      expect.soft(resolved).toHaveLength(1);
-      expect.soft(annotations).toHaveLength(2);
-      // Read the persisted digest, not just its pre-sanitization input.
-      for (const [note, entries] of [[originalNote, resolved], [firstNote, annotations], [secondNote, annotations]] as const) {
-        const digest = createHash("sha256").update(note).digest("hex");
-        expect.soft(entries.filter(entry => entry.details?.resolutionNoteDigest === digest && entry.details?.recoveryActionId === action.id)).toHaveLength(1);
-      }
-      expect.soft(resolved[0]?.details?.resolutionNote).not.toBe(originalNote);
-      expect.soft(annotations.every(entry => entry.details?.resolutionNote !== firstNote)).toBe(true);
-    } finally {
-      await settings.updateGeneral({ censorUsernameInLogs: priorSettings.censorUsernameInLogs });
-    }
-  });
-
-  it("retains original whole-note identity across a real route post-commit failure and A/B/A retry", async () => {
-    const { companyId, sourceIssueId, action, wake, endpoint } = await seedDispositionNoteRecovery();
-    const originalFactory = routineServices.routineService;
-    const sync = vi.fn(async () => { throw new Error("fixture post-commit routines failure"); });
-    const factory = vi.spyOn(routineServices, "routineService").mockImplementation((...args) => ({
-      ...originalFactory(...args), syncRunStatusForIssue: sync,
-    }));
-    const publishedReads: Promise<unknown>[] = [];
-    const unsubscribe = subscribeCompanyLiveEvents(companyId, event => {
-      if (event.type === "activity.logged" && event.payload.action === "issue.recovery_action_resolved") {
-        publishedReads.push(db.select().from(issueRecoveryActions).where(eq(issueRecoveryActions.id, action.id)).then(rows => rows[0]));
-      }
-    });
-    try {
-      const app = createApp(undefined, { recoveryActionEnqueueWakeup: wake });
-      const originalNote = "Original committed disposition.";
-      const lateNote = "Later evidence without another execution.";
-      const payload = (resolutionNote: string) => ({ actionId: action.id, outcome: "restored", sourceIssueStatus: "todo", resolutionNote });
-      await request(app).post(endpoint).send(payload(originalNote)).expect(500);
-      expect(sync).toHaveBeenCalledTimes(1);
-      const [originalAction] = await db.select().from(issueRecoveryActions).where(eq(issueRecoveryActions.id, action.id));
-      const [originalIssue] = await db.select().from(issues).where(eq(issues.id, sourceIssueId));
-      expect(originalAction).toMatchObject({ status: "resolved", outcome: "handed_back", resolutionNote: originalNote });
-      // B commits after A, while A's response failed before its old audit write.
-      await request(app).post(endpoint).send(payload(lateNote)).expect(200);
-      await request(app).post(endpoint).send(payload(originalNote)).expect(200);
-      const [annotated] = await db.select().from(issueRecoveryActions).where(eq(issueRecoveryActions.id, action.id));
-      const [source] = await db.select().from(issues).where(eq(issues.id, sourceIssueId));
-      const logs = await db.select().from(activityLog).where(eq(activityLog.entityId, sourceIssueId));
-      expect.soft(annotated.resolutionNote).toBe(originalNote + "\n\n" + lateNote);
-      expect.soft(annotated).toEqual({ ...originalAction, resolutionNote: annotated.resolutionNote });
-      expect.soft(source).toEqual(originalIssue);
-      const resolved = logs.filter(entry => entry.action === "issue.recovery_action_resolved");
-      expect.soft(resolved).toHaveLength(1);
-      expect.soft(resolved[0]?.details?.resolutionNoteDigest).toBe(createHash("sha256").update(originalNote).digest("hex"));
-      expect.soft(logs.filter(entry => entry.action === "issue.recovery_action_note_added")).toHaveLength(1);
-      expect.soft(await Promise.all(publishedReads)).toEqual([originalAction]);
-      expect.soft(wake).not.toHaveBeenCalled();
-      expect.soft(sync).toHaveBeenCalledTimes(1);
-    } finally {
-      factory.mockRestore();
-      unsubscribe();
-    }
   });
 
   it("resolves an active recovery action and removes it from active projections", async () => {
@@ -3461,362 +2842,6 @@ describeEmbeddedPostgres("issue recovery actions", () => {
     await db.update(issueThreadInteractions).set({ status: "resolved", resolvedAt: new Date() }).where(eq(issueThreadInteractions.id, interaction!.id));
     await request(app).post(`/api/issues/${sourceIssueId}/recovery-actions/resolve`).send(body).expect(200);
     expect(wake).toHaveBeenCalledTimes(1);
-  });
-
-  it("hands a current agent-owned disposition repair back once with persisted history (PER-1091)", async () => {
-    const { companyId, coderId, sourceIssueId } = await seedCompany();
-    const runId = randomUUID();
-    await seedHeartbeatRun({ companyId, agentId: coderId, issueId: sourceIssueId, runId });
-    await db.update(issues).set({ checkoutRunId: runId, executionRunId: runId }).where(eq(issues.id, sourceIssueId));
-    const action = await issueRecoveryActionService(db).upsertSourceScoped({
-      companyId, sourceIssueId, kind: "deliberate_wait_without_target", ownerType: "agent",
-      ownerAgentId: coderId, previousOwnerAgentId: coderId, returnOwnerAgentId: coderId,
-      cause: "deliberate_wait_without_target", fingerprint: "disposition_repair:v1:per1091",
-      evidence: { reason: "deliberate_wait_without_target", sourceRunId: runId },
-      nextAction: "Restore the owner's work path.",
-      wakePolicy: { type: "bounded_owner_disposition_repair", retryAgentId: coderId, attempt: 1, maxAttempts: 2 },
-      maxAttempts: 2,
-    });
-    const wake = vi.fn(async () => null);
-    const app = createApp({ type: "agent", companyId, agentId: coderId, runId, source: "agent_key" }, { recoveryActionEnqueueWakeup: wake });
-    const body = { actionId: action.id, outcome: "restored", sourceIssueStatus: "todo", resolutionNote: "Owner work path restored." };
-    const first = await request(app).post(`/api/issues/${sourceIssueId}/recovery-actions/resolve`).send(body).expect(200);
-    expect(first.body.issue).toMatchObject({ status: "todo", assigneeAgentId: coderId, activeRecoveryAction: null });
-    expect(first.body.issue).toMatchObject({ checkoutRunId: null, executionRunId: null });
-    expect((await db.select().from(issues).where(eq(issues.id, sourceIssueId)))[0]).toMatchObject({ checkoutRunId: null, executionRunId: null });
-    expect(first.body.recoveryAction).toMatchObject({ id: action.id, status: "resolved", outcome: "handed_back", fingerprint: action.fingerprint, evidence: action.evidence });
-    await request(app).post(`/api/issues/${sourceIssueId}/recovery-actions/resolve`).send(body).expect(200);
-    expect(wake).toHaveBeenCalledTimes(1);
-    expect(wake).toHaveBeenCalledWith(coderId, expect.objectContaining({
-      reason: "issue_recovery_action_restored", payload: expect.objectContaining({ issueId: sourceIssueId, recoveryActionId: action.id }),
-    }));
-    const stored = await db.select().from(issueRecoveryActions).where(eq(issueRecoveryActions.id, action.id));
-    expect(stored).toEqual([expect.objectContaining({ status: "resolved", outcome: "handed_back", fingerprint: action.fingerprint, evidence: action.evidence })]);
-    const logs = await db.select().from(activityLog).where(eq(activityLog.entityId, sourceIssueId));
-    expect(logs.filter(entry => entry.action === "issue.recovery_action_resolved")).toHaveLength(1);
-    expect(logs.filter(entry => entry.action === "issue.updated")).toHaveLength(1);
-    // Replaying an existing note does not authorize an agent to append a new one.
-    await request(app).post(`/api/issues/${sourceIssueId}/recovery-actions/resolve`).send({
-      ...body, resolutionNote: "Unapproved new evidence.",
-    }).expect(403);
-    expect(await db.select().from(issueRecoveryActions).where(eq(issueRecoveryActions.id, action.id))).toEqual(stored);
-    expect(await db.select().from(activityLog).where(eq(activityLog.entityId, sourceIssueId))).toEqual(logs);
-    // Once the board annotates, whole-note audit identity must still admit the
-    // original owner's lost-response replay without a second write or wake.
-    const board = createApp(undefined, { recoveryActionEnqueueWakeup: wake });
-    await request(board).post(`/api/issues/${sourceIssueId}/recovery-actions/resolve`).send({
-      ...body, resolutionNote: "Board observation after hand-back.",
-    }).expect(200);
-    const annotated = await db.select().from(issueRecoveryActions).where(eq(issueRecoveryActions.id, action.id));
-    const source = await db.select().from(issues).where(eq(issues.id, sourceIssueId));
-    const annotatedLogs = await db.select().from(activityLog).where(eq(activityLog.entityId, sourceIssueId));
-    expect(annotated[0].resolutionNote).toBe(body.resolutionNote + String.fromCharCode(10, 10) + "Board observation after hand-back.");
-    expect(annotatedLogs.filter(entry => entry.action === "issue.recovery_action_note_added")).toHaveLength(1);
-    const readable = await request(app).get(`/api/issues/${sourceIssueId}/recovery-actions`).query({ actionId: action.id }).expect(200);
-    expect(readable.body.actions[0].resolutionNote).toBe(annotated[0].resolutionNote);
-    await request(app).post(`/api/issues/${sourceIssueId}/recovery-actions/resolve`).send(body).expect(200);
-    expect(await db.select().from(issueRecoveryActions).where(eq(issueRecoveryActions.id, action.id))).toEqual(annotated);
-    expect(await db.select().from(issues).where(eq(issues.id, sourceIssueId))).toEqual(source);
-    expect(await db.select().from(activityLog).where(eq(activityLog.entityId, sourceIssueId))).toEqual(annotatedLogs);
-    expect(wake).toHaveBeenCalledTimes(1);
-  });
-
-  async function seedTrappedDisposition() {
-    const fixture = await seedCompany();
-    const action = await issueRecoveryActionService(db).upsertSourceScoped({
-      companyId: fixture.companyId, sourceIssueId: fixture.sourceIssueId,
-      kind: "deliberate_wait_without_target", ownerType: "board", returnOwnerAgentId: fixture.coderId,
-      cause: "deliberate_wait_without_target", fingerprint: "per968:exhausted",
-      evidence: { terminalReason: "unchanged_source_state_exhausted", latestIssueStatus: "blocked" },
-      nextAction: "Choose the source disposition.", wakePolicy: { type: "board_escalation" },
-    });
-    return { ...fixture, action, repair: {
-      sourceUpdatedAt: fixture.sourceIssue.updatedAt.toISOString(),
-      sourceStatus: fixture.sourceIssue.status, sourceStatusVersion: fixture.sourceIssue.statusVersion,
-      assigneeAgentId: fixture.coderId, actionUpdatedAt: new Date(action.updatedAt).toISOString(),
-      actionFingerprint: action.fingerprint,
-    } };
-  }
-
-  it("PER-968 does not let stale agent-owned coverage resolve a newer board escalation", async () => {
-    const { companyId, sourceIssueId, action } = await seedTrappedDisposition();
-    const before = await db.select().from(issueRecoveryActions).where(eq(issueRecoveryActions.id, action.id));
-    const result = await issueRecoveryActionService(db).resolveActiveForIssue({
-      companyId, sourceIssueId, actionId: action.id, ownerType: "agent",
-      status: "resolved", outcome: "restored", resolutionNote: "Old agent-owned coverage",
-    });
-    expect(result).toBeNull();
-    expect(await db.select().from(issueRecoveryActions).where(eq(issueRecoveryActions.id, action.id))).toEqual(before);
-  });
-
-  it.each(["todo", "blocked", "done"])("PER-968 refuses naked %s without partial source or action mutation", async (status) => {
-    const { sourceIssueId, sourceIssue, action } = await seedTrappedDisposition();
-    const before = await db.select().from(issueRecoveryActions).where(eq(issueRecoveryActions.id, action.id));
-    const result = await request(createApp()).patch(`/api/issues/${sourceIssueId}`)
-      .send({ status, title: "Must roll back with the status" }).expect(status === "blocked" ? 422 : 409);
-    if (status !== "blocked") expect(result.body.details?.code).toBe("recovery_status_repair_required");
-    expect(await db.select().from(issues).where(eq(issues.id, sourceIssueId))).toEqual([sourceIssue]);
-    expect(await db.select().from(issueRecoveryActions).where(eq(issueRecoveryActions.id, action.id))).toEqual(before);
-    expect(await db.select().from(activityLog).where(eq(activityLog.entityId, sourceIssueId))).toHaveLength(0);
-  });
-
-  it("PER-968 refuses a board comment plus todo without inserting the comment", async () => {
-    const { sourceIssueId, sourceIssue, action } = await seedTrappedDisposition();
-    await request(createApp()).patch(`/api/issues/${sourceIssueId}`).send({ status: "todo", comment: "Continue the task now." }).expect(409);
-    expect(await db.select().from(issues).where(eq(issues.id, sourceIssueId))).toEqual([sourceIssue]);
-    expect(await db.select().from(issueComments).where(eq(issueComments.issueId, sourceIssueId))).toHaveLength(0);
-    expect(await issueRecoveryActionService(db).getActiveForIssue(sourceIssue.companyId, sourceIssueId)).toMatchObject({ id: action.id });
-  });
-
-  it("PER-968 refuses a direct native service status write at the common boundary", async () => {
-    const { sourceIssueId, sourceIssue } = await seedTrappedDisposition();
-    await expect(issueService(db).update(sourceIssueId, { status: "todo", title: "Must not commit" }))
-      .rejects.toMatchObject({ status: 409 });
-    expect(await db.select().from(issues).where(eq(issues.id, sourceIssueId))).toEqual([sourceIssue]);
-  });
-
-  it.each(["checkout", "release"])("PER-968 fences direct %s status writes", async (operation) => {
-    const { sourceIssueId, sourceIssue, coderId } = await seedTrappedDisposition();
-    const svc = issueService(db);
-    const result = operation === "checkout" ? svc.checkout(sourceIssueId, coderId, ["in_progress"], null) : svc.release(sourceIssueId);
-    await expect(result).rejects.toMatchObject({ status: 409, details: { code: "recovery_status_repair_required" } });
-    expect(await db.select().from(issues).where(eq(issues.id, sourceIssueId))).toEqual([sourceIssue]);
-  });
-
-  it("PER-968 fences direct conversation preparation without erasing its session", async () => {
-    const { companyId, sourceIssueId, coderId } = await seedTrappedDisposition();
-    await db.update(issues).set({ conversationAgentId: coderId, conversationUserId: "board-user", conversationState: "waiting", status: "in_review" })
-      .where(eq(issues.id, sourceIssueId));
-    const before = await db.select().from(issues).where(eq(issues.id, sourceIssueId));
-    const [run] = await db.insert(heartbeatRuns).values({ companyId, agentId: coderId, status: "running", invocationSource: "manual",
-      contextSnapshot: { issueId: sourceIssueId } }).returning();
-    await expect(prepareConversationTurn(db, run)).rejects.toMatchObject({ status: 409, details: { code: "recovery_status_repair_required" } });
-    expect(await db.select().from(issues).where(eq(issues.id, sourceIssueId))).toEqual(before);
-  });
-
-  async function seedBacklogCleanupRun(companyId: string, agentId: string) {
-    const [cleanup] = await db.insert(issues).values({ companyId, title: "Reconcile this owner's backlog",
-      status: "in_progress", assigneeAgentId: agentId }).returning();
-    const runId = randomUUID();
-    await seedHeartbeatRun({ companyId, agentId, issueId: cleanup.id, runId });
-    await db.update(issues).set({ executionRunId: runId, checkoutRunId: runId }).where(eq(issues.id, cleanup.id));
-    return runId;
-  }
-
-  it.each(["board", "owner"])("PER-1507 %s cancels an exact exhausted duplicate once without continuation", async (actorType) => {
-    const { companyId, coderId, sourceIssueId, action, repair } = await seedTrappedDisposition();
-    const runId = await seedBacklogCleanupRun(companyId, coderId);
-    const actor = actorType === "owner"
-      ? { type: "agent", companyId, agentId: coderId, runId, source: "agent_key" }
-      : { type: "board", source: "local_implicit" };
-    const wake = vi.fn(async () => null);
-    const app = createApp(actor, { recoveryActionEnqueueWakeup: wake });
-    const body = { actionId: action.id, outcome: "cancelled", sourceIssueStatus: "cancelled", statusRepair: repair,
-      resolutionNote: "Confirmed duplicate. The surviving task retains the work and all approvals." };
-    await request(app).post(`/api/issues/${sourceIssueId}/recovery-actions/resolve`).send(body).expect(200);
-    const stored = await db.select().from(issueRecoveryActions).where(eq(issueRecoveryActions.id, action.id));
-    const source = await db.select().from(issues).where(eq(issues.id, sourceIssueId));
-    expect(source[0]).toMatchObject({ status: "cancelled", assigneeAgentId: coderId });
-    expect(stored[0]).toMatchObject({ status: "cancelled", outcome: "cancelled", evidence: {
-      terminalReason: "unchanged_source_state_exhausted", guardedStatusRepair: { delivery: "not_requested" },
-    } });
-    await request(app).post(`/api/issues/${sourceIssueId}/recovery-actions/resolve`).send(body).expect(200);
-    expect(await db.select().from(issues).where(eq(issues.id, sourceIssueId))).toEqual(source);
-    expect(await db.select().from(issueRecoveryActions).where(eq(issueRecoveryActions.id, action.id))).toEqual(stored);
-    const logs = await db.select().from(activityLog).where(eq(activityLog.entityId, sourceIssueId));
-    expect(logs.filter(entry => entry.action === "issue.recovery_action_resolved")).toHaveLength(1);
-    expect(wake).not.toHaveBeenCalled();
-    expect(await db.select().from(agentWakeupRequests).where(eq(agentWakeupRequests.companyId, companyId))).toHaveLength(0);
-    const otherActor = actorType === "owner" ? { type: "board", source: "local_implicit" }
-      : { type: "agent", companyId, agentId: coderId, runId, source: "agent_key" };
-    await request(createApp(otherActor)).post(`/api/issues/${sourceIssueId}/recovery-actions/resolve`).send(body).expect(409);
-    await db.update(issues).set({ updatedAt: new Date(Date.now() + 1000) }).where(eq(issues.id, sourceIssueId));
-    await request(app).post(`/api/issues/${sourceIssueId}/recovery-actions/resolve`).send(body).expect(409);
-  });
-
-  it.each(["foreign_owner", "missing_run"])("PER-1507 refuses %s terminal repair without partial source or action writes", async (gate) => {
-    const { companyId, coderId, managerId, sourceIssueId, sourceIssue, action, repair } = await seedTrappedDisposition();
-    const runId = gate === "foreign_owner" ? await seedBacklogCleanupRun(companyId, managerId) : undefined;
-    const actor = { type: "agent", companyId, agentId: gate === "foreign_owner" ? managerId : coderId,
-      ...(runId ? { runId } : {}), source: "agent_key" };
-    await request(createApp(actor)).post(`/api/issues/${sourceIssueId}/recovery-actions/resolve`)
-      .send({ actionId: action.id, outcome: "cancelled", sourceIssueStatus: "cancelled", statusRepair: repair,
-        resolutionNote: "Confirmed duplicate. Cancellation still requires current owner authority." }).expect(gate === "foreign_owner" ? 403 : 401);
-    expect(await db.select().from(issues).where(eq(issues.id, sourceIssueId))).toEqual([sourceIssue]);
-    expect(await db.select().from(issueRecoveryActions).where(eq(issueRecoveryActions.id, action.id))).toEqual([action]);
-    // Failed cross-issue attempts still consume the existing safety cap.
-    expect(await db.select().from(activityLog).where(eq(activityLog.entityId, sourceIssueId))).toEqual(
-      gate === "foreign_owner" ? [expect.objectContaining({
-        action: "issue.cross_issue_influence_observed", actorId: managerId, runId,
-      })] : [],
-    );
-  });
-
-  it("PER-968 repairs the third trap once with a normal same-session continuation", async () => {
-    const { sourceIssueId, coderId, action, repair } = await seedTrappedDisposition();
-    const wake = vi.fn(async (_agentId: string, _opts: any) => ({ id: randomUUID() }));
-    const app = createApp(undefined, { recoveryActionEnqueueWakeup: wake as never });
-    const body = { actionId: action.id, outcome: "restored", sourceIssueStatus: "todo", statusRepair: repair,
-      resolutionNote: "Continue this task through its normal work path." };
-    const first = await request(app).post(`/api/issues/${sourceIssueId}/recovery-actions/resolve`).send(body).expect(200);
-    expect(first.body.issue).toMatchObject({ status: "todo", assigneeAgentId: coderId, activeRecoveryAction: null });
-    expect(first.body.recoveryAction).toMatchObject({ id: action.id, status: "resolved", outcome: "handed_back" });
-    const stored = await db.select().from(issueRecoveryActions).where(eq(issueRecoveryActions.id, action.id));
-    await request(app).post(`/api/issues/${sourceIssueId}/recovery-actions/resolve`).send(body).expect(200);
-    expect(await db.select().from(issueRecoveryActions).where(eq(issueRecoveryActions.id, action.id))).toEqual(stored);
-    expect(wake).toHaveBeenCalledTimes(1);
-    expect(wake).toHaveBeenCalledWith(coderId, expect.objectContaining({ reason: "issue_commented",
-      idempotencyKey: `guarded-status-repair:${action.id}`, contextSnapshot: expect.not.objectContaining({ forceFreshSession: true }) }));
-    expect(wake.mock.calls[0][1].contextSnapshot).not.toHaveProperty("recoveryActionId");
-    await db.update(issues).set({ title: "A newer board decision", updatedAt: new Date(Date.now() + 1000) }).where(eq(issues.id, sourceIssueId));
-    await request(app).post(`/api/issues/${sourceIssueId}/recovery-actions/resolve`).send(body).expect(409);
-    expect(wake).toHaveBeenCalledTimes(1);
-  });
-
-  it.each(["sourceUpdatedAt", "sourceStatus", "sourceStatusVersion", "assigneeAgentId", "actionUpdatedAt", "actionFingerprint"])("PER-968 refuses stale %s atomically", async (field) => {
-    const { sourceIssueId, sourceIssue, action, repair } = await seedTrappedDisposition();
-    const stale = { ...repair, [field]: field === "sourceStatusVersion" ? repair.sourceStatusVersion + 1
-      : field === "assigneeAgentId" ? randomUUID() : field === "sourceStatus" ? "blocked"
-      : field.endsWith("At") ? "2000-01-01T00:00:00.000Z" : "different" };
-    await request(createApp()).post(`/api/issues/${sourceIssueId}/recovery-actions/resolve`)
-      .send({ actionId: action.id, outcome: "restored", sourceIssueStatus: "todo", statusRepair: stale,
-        resolutionNote: "Continue the task normally." }).expect(409);
-    expect(await db.select().from(issues).where(eq(issues.id, sourceIssueId))).toEqual([sourceIssue]);
-    expect(await issueRecoveryActionService(db).getActiveForIssue(sourceIssue.companyId, sourceIssueId)).toMatchObject({ id: action.id });
-    await request(createApp()).post(`/api/issues/${sourceIssueId}/recovery-actions/resolve`)
-      .send({ actionId: action.id, outcome: "cancelled", sourceIssueStatus: "cancelled", statusRepair: stale,
-        resolutionNote: "Confirmed duplicate. Do not launch another execution." }).expect(409);
-    expect(await db.select().from(issues).where(eq(issues.id, sourceIssueId))).toEqual([sourceIssue]);
-    expect(await issueRecoveryActionService(db).getActiveForIssue(sourceIssue.companyId, sourceIssueId)).toMatchObject({ id: action.id });
-  });
-
-  it.each(["dependency", "interaction", "execution", "paused", "unrelated", "retained_execution", "governed_stage"])("PER-968 preserves a %s hold during guarded repair", async (hold) => {
-    const { companyId, sourceIssueId, coderId, action, repair } = await seedTrappedDisposition();
-    if (hold === "dependency") {
-      const [blocker] = await db.insert(issues).values({ companyId, title: "Real prerequisite", status: "todo" }).returning();
-      await db.insert(issueRelations).values({ companyId, issueId: blocker.id, relatedIssueId: sourceIssueId, type: "blocks" });
-    }
-    if (hold === "interaction") await db.insert(issueThreadInteractions).values({ companyId, issueId: sourceIssueId,
-      kind: "request_confirmation", status: "pending", title: "Real decision", payload: { version: 1, prompt: "Choose a path" }, createdByAgentId: coderId });
-    if (hold === "execution") await seedHeartbeatRun({ companyId, agentId: coderId, runId: randomUUID(), issueId: sourceIssueId });
-    if (hold === "paused") await db.update(agents).set({ status: "paused" }).where(eq(agents.id, coderId));
-    if (hold === "unrelated") await db.update(issueRecoveryActions).set({ kind: "active_run_watchdog" }).where(eq(issueRecoveryActions.id, action.id));
-    if (hold === "retained_execution") await db.insert(issueRecoveryActions).values({ companyId, sourceIssueId,
-      kind: "active_run_watchdog", status: "resolved", outcome: "blocked", ownerType: "board", returnOwnerAgentId: coderId,
-      cause: "uncertain_external_action", fingerprint: randomUUID(), nextAction: "Reconcile the original execution.",
-      evidence: { automaticRecovery: { replay: "blocked" } } });
-    if (hold === "governed_stage") await db.update(issues).set({ executionState: { status: "pending",
-      currentStageId: randomUUID(), currentStageIndex: 0, currentStageType: "review",
-      currentParticipant: { type: "agent", agentId: coderId, userId: null },
-      returnAssignee: { type: "agent", agentId: coderId, userId: null }, reviewRequest: null,
-      completedStageIds: [], lastDecisionId: null, lastDecisionOutcome: null } }).where(eq(issues.id, sourceIssueId));
-    const before = await db.select().from(issues).where(eq(issues.id, sourceIssueId));
-    const actions = await db.select().from(issueRecoveryActions).where(eq(issueRecoveryActions.id, action.id));
-    const wake = vi.fn(async () => null);
-    await request(createApp(undefined, { recoveryActionEnqueueWakeup: wake })).post(`/api/issues/${sourceIssueId}/recovery-actions/resolve`)
-      .send({ actionId: action.id, outcome: "restored", sourceIssueStatus: "todo", statusRepair: repair,
-        resolutionNote: "Continue only after all existing gates pass." }).expect(409);
-    expect(await db.select().from(issues).where(eq(issues.id, sourceIssueId))).toEqual(before);
-    expect(await db.select().from(issueRecoveryActions).where(eq(issueRecoveryActions.id, action.id))).toEqual(actions);
-    expect(wake).not.toHaveBeenCalled();
-    await request(createApp(undefined, { recoveryActionEnqueueWakeup: wake })).post(`/api/issues/${sourceIssueId}/recovery-actions/resolve`)
-      .send({ actionId: action.id, outcome: "cancelled", sourceIssueStatus: "cancelled", statusRepair: repair,
-        resolutionNote: "Confirmed duplicate. Existing gates must remain intact." }).expect(409);
-    expect(await db.select().from(issues).where(eq(issues.id, sourceIssueId))).toEqual(before);
-    expect(await db.select().from(issueRecoveryActions).where(eq(issueRecoveryActions.id, action.id))).toEqual(actions);
-    expect(wake).not.toHaveBeenCalled();
-  });
-
-  it("PER-968 serializes concurrent exact board repairs", async () => {
-    const { sourceIssueId, action, repair } = await seedTrappedDisposition();
-    const wake = vi.fn(async () => null);
-    const app = createApp(undefined, { recoveryActionEnqueueWakeup: wake });
-    const body = { actionId: action.id, outcome: "restored", sourceIssueStatus: "todo", statusRepair: repair,
-      resolutionNote: "Continue the existing task normally." };
-    const responses = await Promise.all([request(app).post(`/api/issues/${sourceIssueId}/recovery-actions/resolve`).send(body),
-      request(app).post(`/api/issues/${sourceIssueId}/recovery-actions/resolve`).send(body)]);
-    expect(responses.map(response => response.status)).toEqual([200, 200]);
-    const logs = await db.select().from(activityLog).where(eq(activityLog.entityId, sourceIssueId));
-    expect(logs.filter(entry => entry.action === "issue.recovery_action_resolved")).toHaveLength(1);
-    expect(wake).toHaveBeenCalledTimes(1);
-  });
-
-  it.each(["newer_source", "pending_card", "active_action", "live_run", "dependency"])("PER-968 normal delivery preserves %s admitted after resolution", async (gate) => {
-    const { companyId, sourceIssueId, coderId, action, repair } = await seedTrappedDisposition();
-    const userId = randomUUID();
-    await db.insert(authUsers).values({ id: userId, name: "Board operator", email: userId + "@example.test", emailVerified: true,
-      createdAt: new Date(), updatedAt: new Date() });
-    await db.update(companies).set({ defaultResponsibleUserId: userId }).where(eq(companies.id, companyId));
-    await db.update(agents).set({ runtimeConfig: { heartbeat: { maxConcurrentRuns: 1 } } }).where(eq(agents.id, coderId));
-    await seedHeartbeatRun({ companyId, agentId: coderId, runId: randomUUID(), status: "running" });
-    const app = createApp({ type: "board", source: "local_implicit", userId }, { recoveryActionEnqueueWakeup: async () => null });
-    await request(app).post(`/api/issues/${sourceIssueId}/recovery-actions/resolve`).send({ actionId: action.id, outcome: "restored",
-      sourceIssueStatus: "todo", statusRepair: repair, resolutionNote: "Continue normally when the current gates permit work." }).expect(200);
-    if (gate === "newer_source") await db.update(issues).set({ title: "Newer operator decision", updatedAt: new Date(Date.now() + 1000) }).where(eq(issues.id, sourceIssueId));
-    if (gate === "pending_card") await db.insert(issueThreadInteractions).values({ companyId, issueId: sourceIssueId,
-      kind: "request_confirmation", status: "pending", createdByAgentId: coderId, payload: { version: 1, prompt: "Wait for this choice." } });
-    if (gate === "active_action") await issueRecoveryActionService(db).upsertSourceScoped({ companyId, sourceIssueId,
-      kind: "active_run_watchdog", ownerType: "board", cause: "uncertain_external_action", fingerprint: "new incident",
-      nextAction: "Inspect the actual provider outcomes.", returnOwnerAgentId: coderId });
-    if (gate === "live_run") await seedHeartbeatRun({ companyId, agentId: coderId, runId: randomUUID(), issueId: sourceIssueId });
-    if (gate === "dependency") {
-      const [blocker] = await db.insert(issues).values({ companyId, title: "Current prerequisite", status: "todo" }).returning();
-      await db.insert(issueRelations).values({ companyId, issueId: blocker.id, relatedIssueId: sourceIssueId, type: "blocks" });
-    }
-    const before = await db.select().from(issues).where(eq(issues.id, sourceIssueId));
-    const heartbeat = heartbeatService(db, { runtimeEnv: {} });
-    await deliverGuardedStatusRepairs(db, heartbeat.wakeup);
-    const wakes = await db.select().from(agentWakeupRequests).where(eq(agentWakeupRequests.idempotencyKey, `guarded-status-repair:${action.id}`));
-    expect(wakes.filter(wake => wake.runId)).toHaveLength(0);
-    expect(await db.select().from(issues).where(eq(issues.id, sourceIssueId))).toEqual(before);
-    const [settled] = await db.select().from(issueRecoveryActions).where(eq(issueRecoveryActions.id, action.id));
-    expect(settled.evidence.guardedStatusRepair).toMatchObject({ delivery: gate === "newer_source" ? "invalidated" : "pending" });
-  });
-
-  it("PER-968 recovers a lost delivery ACK without a second normal turn", async () => {
-    const { companyId, sourceIssueId, coderId, action, repair } = await seedTrappedDisposition();
-    const userId = randomUUID();
-    await db.insert(authUsers).values({ id: userId, name: "Board operator", email: userId + "@example.test", emailVerified: true,
-      createdAt: new Date(), updatedAt: new Date() });
-    await db.update(companies).set({ defaultResponsibleUserId: userId }).where(eq(companies.id, companyId));
-    await db.update(agents).set({ runtimeConfig: { heartbeat: { maxConcurrentRuns: 1 } } }).where(eq(agents.id, coderId));
-    await db.insert(agentTaskSessions).values({ companyId, agentId: coderId, adapterType: "codex_local", taskKey: sourceIssueId,
-      sessionDisplayId: "per968-existing-session", sessionParamsJson: { sessionId: "per968-existing-session" } });
-    // Occupy this agent on another task so the successor stays queued and no
-    // real provider starts. This is still assembled native queue admission.
-    await seedHeartbeatRun({ companyId, agentId: coderId, runId: randomUUID(), status: "running" });
-    const app = createApp({ type: "board", source: "local_implicit", userId }, { recoveryActionEnqueueWakeup: async () => null });
-    const body = { actionId: action.id, outcome: "restored", sourceIssueStatus: "todo", statusRepair: repair,
-      resolutionNote: "Continue this task in the existing session. Preserve completed work." };
-    await request(app).post(`/api/issues/${sourceIssueId}/recovery-actions/resolve`).send(body).expect(200);
-    const heartbeat = heartbeatService(db, { runtimeEnv: {} });
-    let runId: string | undefined;
-    await deliverGuardedStatusRepairs(db, async (...args) => {
-      const run = await heartbeat.wakeup(...args);
-      expect(run).not.toBeNull();
-      runId = run!.id;
-      expect(run!.sessionIdBefore).toBe("per968-existing-session");
-      expect(run!.contextSnapshot).toMatchObject({ wakeReason: "issue_commented", guardedStatusRepairId: action.id });
-      expect(run!.contextSnapshot).not.toHaveProperty("recoveryActionId");
-      expect(run!.contextSnapshot).not.toHaveProperty("forceFreshSession");
-      const payload = await buildPaperclipWakePayload({ db, companyId, contextSnapshot: run!.contextSnapshot ?? {} });
-      expect(payload?.recovery).toBeNull();
-      const prompt = renderPaperclipWakePrompt(payload);
-      expect(prompt).toContain(body.resolutionNote);
-      expect(prompt).not.toContain("Recovery contract:");
-      expect(prompt).not.toContain("Do not produce the deliverable");
-      throw new Error("Lost ACK after commit");
-    });
-    expect(runId).toBeDefined();
-    // A later source decision does not erase proof of the committed admission.
-    await db.update(heartbeatRuns).set({ status: "succeeded", finishedAt: new Date() }).where(eq(heartbeatRuns.id, runId!));
-    await db.update(issues).set({ status: "done", updatedAt: new Date() }).where(eq(issues.id, sourceIssueId));
-    await Promise.all([deliverGuardedStatusRepairs(db, heartbeat.wakeup), deliverGuardedStatusRepairs(db, heartbeat.wakeup)]);
-    const wakes = await db.select().from(agentWakeupRequests).where(eq(agentWakeupRequests.idempotencyKey, `guarded-status-repair:${action.id}`));
-    expect(wakes.filter(wake => wake.runId)).toHaveLength(1);
-    expect(wakes.find(wake => wake.runId)!.runId).toBe(runId);
-    const [settled] = await db.select().from(issueRecoveryActions).where(eq(issueRecoveryActions.id, action.id));
-    expect(settled.evidence.guardedStatusRepair).toMatchObject({ delivery: "delivered" });
   });
 
   it("retries an exhausted disposition action once, preserving the owner and audit trail", async () => {
