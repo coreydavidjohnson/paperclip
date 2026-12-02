@@ -57,6 +57,7 @@ packages/paperclip-runner/runner/crates/runner-core/tests/**
 !packages/paperclip-runner/scripts/materialize-antigravity-distribution.test.mjs
 !packages/paperclip-runner/scripts/materialize-cursor-distribution.test.mjs
 !packages/paperclip-runner/scripts/candidate-provider-pack.test.mjs
+!packages/paperclip-runner/test/fixtures/cursor-acp/usage-v4-runtime-patch-offline-proof.json
 
 # UI typecheck imports the canonical native-event boundary fixture.
 !packages/paperclip-runner/test-support
