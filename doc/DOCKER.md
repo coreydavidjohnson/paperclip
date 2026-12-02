@@ -74,8 +74,8 @@ or non-v2 cgroups, use explicit inputs as well.
 The wrapper changes only `PNPM_WORKERS` for the two existing install commands.
 It preserves resolution, frozen-lockfile installation, lifecycle scripts,
 package-manager version, and failure status. The pnpm-specific subtraction
-formula is covered by `node --test scripts/pnpm-resource-budget.test.mjs`, also
-registered in the image's existing fork gate. Recheck that formula when
+formula has no fork test (the fork carries no tests of its own since
+2026-12-02). Recheck that formula when
 upgrading pnpm. Full image/release validation is separate from a deps-stage
 pass.
 

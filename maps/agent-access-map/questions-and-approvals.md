@@ -20,11 +20,9 @@ CAS and governed-effect checks remain. An actual supplied run must remain valid;
 a runless Chief chat does not invent one. External OAuth consent is not fabricated.
 
 Agent access for this exception is `partial` until the Home Lab deployment and
-Chief-only `paperclip_relay_answer` MCP binding are verified. Source/tests are
-[entry point](../../server/src/middleware/chief-relay.ts),
-[native route regressions](../../server/src/__tests__/chief-relay.test.ts),
-[governed tool regressions](../../server/src/__tests__/tool-gateway-service.test.ts),
-and [credential regressions](../../server/src/__tests__/chief-relay-secret-proposals.test.ts).
+Chief-only `paperclip_relay_answer` MCP binding are verified. Source is the
+[entry point](../../server/src/middleware/chief-relay.ts); the fork carries no
+tests of its own (2026-12-02).
 Evidence: `source-only` for production; disposable regressions are not a live
 Chief-owned invocation. The release record must identify that real invocation,
 native outcome and audit separately. Relayed continuation authority is explicitly
