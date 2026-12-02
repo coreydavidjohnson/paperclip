@@ -25,7 +25,16 @@ export type IssueThreadInteractionResolutionDenialCode =
 
 export type IssueThreadInteractionResolverActor =
   | { type: "user"; userId: string }
-  | { type: "agent"; agentId: string | null | undefined; runId: string | null | undefined }
+  | {
+      type: "agent";
+      agentId: string | null | undefined;
+      runId: string | null | undefined;
+      /**
+       * Set only by conversational confirmation resolution after it verified
+       * the bound user's latest comment. It never makes the agent a human.
+       */
+      relayedHumanUserId?: string | null;
+    }
   | { type: "system"; systemId: string }
   /** Server-authorized Chief relay. The submitter remains an agent in storage. */
   | { type: "chief_relay"; agentId: string; representedUserId: string; runId?: string | null };
@@ -50,6 +59,7 @@ export type IssueThreadInteractionResolverAudienceInput = {
     addresseeAgentId?: string | null;
     addresseeUserId?: string | null;
     effectiveResolverPolicy: IssueThreadInteractionResolverPolicy | string;
+    effectiveResolverPolicySource?: string | null;
     resolverPolicyProvenance?: string | null;
   };
   /**

@@ -3,7 +3,7 @@ import { activityLog, heartbeatRuns, issueRecoveryActions, issues, type Db } fro
 
 export async function legacyExecutionWasReleased(
   db: Db,
-  task: typeof issues.$inferSelect,
+  task: Pick<typeof issues.$inferSelect, "id" | "companyId" | "assigneeAgentId" | "status" | "updatedAt">,
   run: typeof heartbeatRuns.$inferSelect,
 ): Promise<boolean> {
   if (run.runtimeMode !== "legacy" || !run.finishedAt ||

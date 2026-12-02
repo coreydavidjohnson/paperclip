@@ -1,9 +1,8 @@
 # Luma Paperclip patches
 
-Base: upstream `paperclipai/paperclip` master `4415665d67b16ffefbe4519c4bdd521f37bb87b9`
-(2026-10-17; after nightly `v2026.1017.0-nightly.0`, newest release `v2026.1012.0`).
-Branch `task/per980-rebase` carries only the patches below as separate commits on
-that base. Previous base was `v2026.1005.0` (`467125faf`), 647 commits behind.
+Base: upstream `paperclipai/paperclip` stable `v2026.1117.0`
+(`c0f132898d2a2677312d8c72096187b27a3d9a38`), merged into the deployed
+fork at `c105f93e07b129efa68a3a9e6cab397093a5ecd3` for PER-1581.
 No upstream issue or PR links, by Corey's instruction.
 
 The PER-980 audit (drop/carry per old commit) is in the PER-980 ticket. Every
@@ -11,6 +10,16 @@ carried patch below has a regression suite run by the `luma-patch-tests`
 Dockerfile stage, which also runs `pnpm -r typecheck` and `pnpm check:token-gates`.
 The production stage copies from that stage, so an image cannot exist unless
 the gate passed.
+
+## PER-1581 permissions-preserving stable upgrade
+
+- Preserve pre-upgrade access: do not backfill commentary or agent directory
+  grants, do not add them to existing defaults, and require an explicit
+  commentary read grant for agents. Keep the incumbent audience restriction
+  for human-only cards and retain the separate Chief relay authority.
+- Preserve existing migration ledger hashes and avoid applying the legacy
+  liveness migration twice. Keep the exact committed dependency lock in the
+  fork image and require the recovery, decision and commentary regression suites.
 
 Not carried any more (upstream covers them, or the PER-966 lifecycle replaces
 them): create-task dialog overrides (upstream dialog uses the task composer),
@@ -497,7 +506,7 @@ heartbeat.ts.
   the existing keyed release outbox commit together; a retained proof prevents
   a lost ACK from stopping a reused session. The bounded cutover CLI defaults
   to read-only and reports unprovable sources. Ordinary task gates still apply.
-- Files: adapter-utils contract, database migration `0355_run_liveness`,
+- Files: adapter-utils contract, database migration `0452_run_liveness` (renumbered from `0355_run_liveness` without changing the SQL),
   `services/heartbeat/external-run-state.ts`, `external-run-liveness.ts`,
   runtime/output/completion/lifecycle/recovery/queue integration, controller lease,
   `server/src/index.ts`, and their PostgreSQL and unit regression suites.

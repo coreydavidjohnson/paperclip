@@ -16,7 +16,9 @@ export const recoveryRunContext = sql<Record<string, unknown> | null>`(
     "legacyDispositionEpisode" jsonb, "livenessContinuationAttempt" jsonb,
     "livenessContinuationSourceRunId" jsonb, "externalChatContinuation" jsonb,
     "paperclipWake" jsonb, "wakeCommentId" jsonb, "wakeCommentIds" jsonb,
-    "paperclipWorkspace" jsonb, "reviewPathRecoveryAttempt" jsonb
+    "paperclipWorkspace" jsonb, "reviewPathRecoveryAttempt" jsonb,
+    "reviewPathConsumedRef" jsonb, "interactionId" jsonb, "approvalId" jsonb,
+    "clearReason" jsonb, "monitorAttemptCount" jsonb, "commentId" jsonb
   )
 )`;
 

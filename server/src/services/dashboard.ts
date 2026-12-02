@@ -103,9 +103,10 @@ export function dashboardService(db: Db) {
       const monthSpendCents = Number(monthSpend);
       // Per-day run breakdown. A run is "recovered" when its retry chain later
       // succeeded (recovered_runs = all ancestors of a succeeded retry), so a
-      // restart-killed run whose retry succeeded is pulled out of the headline
-      // failed count. error_code is carried through so a failure spike can be
-      // attributed to an error class (e.g. process_lost, provider_quota).
+      // restart-killed or shutdown-interrupted run whose retry succeeded is
+      // pulled out of the headline failure count. error_code is carried through
+      // so a failure spike can be attributed to an error class (e.g. process_lost,
+      // provider_quota).
       // Materialize only narrow chart-window rows once, not wide heartbeat
       // tuples at each recursive step. UNION deduplicates IDs, so even cycles
       // terminate within the finite company/window set without truncating
@@ -166,7 +167,11 @@ export function dashboardService(db: Db) {
         const recovered = row.recovered === true || row.recovered === "t" || row.recovered === "true";
         if (status === "succeeded") {
           bucket.succeeded += count;
-        } else if (status === "failed" || status === "timed_out") {
+        } else if (
+          status === "failed" ||
+          status === "timed_out" ||
+          (recovered && status === "interrupted")
+        ) {
           if (recovered) {
             bucket.recovered += count;
           } else {

@@ -27,11 +27,14 @@ test('pnpm uses the allotted CPU and memory, not the host CPU count', () => {
   }
 });
 
-test('both dependency installs use the budget without changing install semantics', () => {
+test('the dependency image uses the budget and the committed lockfile', () => {
   const dockerfile = readFileSync(new URL('../Dockerfile', import.meta.url), 'utf8');
+  const dependencyStage = dockerfile.split(/^FROM base AS deps$/m)[1].split(/^FROM /m)[0];
   assert.ok(dockerfile.includes('node --test scripts/pnpm-resource-budget.test.mjs'));
-  assert.match(dockerfile, /COPY scripts\/pnpm-resource-budget.mjs scripts\//);
-  assert.match(dockerfile, /node scripts\/pnpm-resource-budget.mjs install --resolution-only --ignore-scripts --no-frozen-lockfile && node scripts\/pnpm-resource-budget.mjs install --frozen-lockfile/);
+  assert.match(dependencyStage, /^COPY scripts\/pnpm-resource-budget\.mjs scripts\/$/m);
+  assert.deepEqual(dependencyStage.match(/^RUN .+$/gm), [
+    'RUN node scripts/pnpm-resource-budget.mjs install --frozen-lockfile',
+  ]);
 });
 
 test('CPU detection takes the smallest visible ancestor quota', () => {

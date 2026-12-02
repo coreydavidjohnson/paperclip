@@ -2,13 +2,14 @@ import { useQuery } from "@tanstack/react-query";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { TaskBrowser } from "@paperclipai/shared";
 import { browserUseApi } from "@/api/browser-use";
+import { retryTransientOnly } from "@/lib/query-client";
 export function useTaskBrowsers(issueId?: string) {
   return useQuery({
     queryKey: ["task-browsers", issueId],
     queryFn: () => browserUseApi.list(issueId!),
     enabled: Boolean(issueId) && !issueId?.startsWith("chat:"),
     refetchInterval: 15_000,
-    retry: false,
+    retry: retryTransientOnly(0),
   });
 }
 
