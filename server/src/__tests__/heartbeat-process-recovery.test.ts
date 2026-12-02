@@ -5647,12 +5647,8 @@ describeEmbeddedPostgres("heartbeat orphaned process recovery", () => {
     });
     await heartbeat.resumeQueuedRuns();
 
-    // The real manager waits up to five seconds for worker readiness before
-    // lease acquisition fails and the heartbeat can schedule its retry.
-    const runs = await waitForValue(async () => {
-      const rows = await selectRecoveryRunsByAgent(agentId);
-      return rows.length >= 2 ? rows : null;
-    }, 10_000);
+    await heartbeat.drainActiveRunExecutions();
+    const runs = await selectRecoveryRunsByAgent(agentId);
     expect(runs).toHaveLength(2);
 
     const failedRun = runs?.find((row) => row.id === runId);
@@ -6078,6 +6074,7 @@ describeEmbeddedPostgres("heartbeat orphaned process recovery", () => {
 
     const heartbeat = heartbeatService(db);
     await heartbeat.resumeQueuedRuns();
+    await heartbeat.drainActiveRunExecutions();
 
     const failedRun = await waitForValue(async () => {
       const row = await db

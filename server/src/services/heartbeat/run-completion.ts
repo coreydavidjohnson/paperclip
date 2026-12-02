@@ -1616,7 +1616,7 @@ export function createHeartbeatRunCompletion(db: Db, dependencies: HeartbeatRunC
           );
         });
       }
-      let setupRetryExhausted = false;
+      let setupRetryExhaustionOwnsRecovery = false;
       const failedAgent =
         setupFailureAgent ??
         (await getAgent(run.agentId).catch(() => null));
@@ -1644,7 +1644,7 @@ export function createHeartbeatRunCompletion(db: Db, dependencies: HeartbeatRunC
               return null;
             })
             : null;
-          setupRetryExhausted = retry?.outcome === "retry_exhausted";
+          setupRetryExhaustionOwnsRecovery = retry?.outcome === "retry_exhausted";
           if (retry?.outcome !== "scheduled") {
             await escalateRemoteWorkspaceRestoreFailure(db, livenessRun).catch((escalationError) => {
               logger.error({ err: escalationError, runId: livenessRun.id }, "failed to record a recovery action for a remote workspace restore failure");
@@ -1670,12 +1670,13 @@ export function createHeartbeatRunCompletion(db: Db, dependencies: HeartbeatRunC
             );
             return null;
           });
-          setupRetryExhausted = retry?.outcome === "retry_exhausted";
+          setupRetryExhaustionOwnsRecovery = retry?.outcome === "retry_exhausted"
+            && (interactionOwnsRetry || livenessRun.errorCode !== ENVIRONMENT_PROVIDER_UNAVAILABLE_CODE);
         }
       }
       await releaseIssueExecutionAndPromote(livenessRun, {
         suppressImmediateRecovery:
-          setupRetryExhausted ||
+          setupRetryExhaustionOwnsRecovery ||
           readNonEmptyString(
             parseObject(livenessRun.contextSnapshot).goalControlRequestId,
           ) !== null ||
