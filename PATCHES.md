@@ -31,8 +31,11 @@ below that name a fork test describe history; those tests no longer exist.
 Every upstream server test in the gate passes on pristine v2026.1117.0 in the
 same CI environment (1663/1663). These cases fail only because a deliberate
 patch below changes the behaviour they assert; the gate filters them by name
-(36 in all).
+(37 in all).
 
+- Fenced dispatch deadline write before adapter entry (PER-1010, see PER-1524 note
+  below): runtime-execution "ends admission timing without losing later provider spans
+  (native: false)" races the extra database write (failed in image CI 20261202.1611).
 - Fair deferred-receipt scan transaction (PER-316): heartbeat-process-recovery "retries
   durable queue interruption after a promotion failure on a fresh service" injects one
   failure into the first transaction, which in the fork is the scan, not the promotion.
