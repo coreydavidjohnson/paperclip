@@ -26,6 +26,39 @@ an exact continuation owner and keeps same-body distinct IDs" is filtered out by
 name (vitest `-t`), because PER-772 deliberately renders those wake comments. Regression notes
 below that name a fork test describe history; those tests no longer exist.
 
+### Upstream server cases filtered out by name (triage 2026-12-02)
+
+Every upstream server test in the gate passes on pristine v2026.1117.0 in the
+same CI environment (1663/1663). These 35 cases fail only because a deliberate
+patch below changes the behaviour they assert; the gate filters them by name.
+
+- Permission preservation (PER-1581 scope forbids access changes): agent-commentary
+  "lets an agent read only its own commentary unless granted commentary:view...";
+  agent-default-configure-grants (3 cases); commentary-permission-migration (1);
+  invite-accept-existing-member (1); invite-join-grants (5).
+- Human-only card audience kept, Chief relay separate: confirmation-comment-resolution (2),
+  confirmation-comment-api (1), issue-thread-interaction-resolution "allows a verified
+  reply on a card whose creator requested human_only".
+- Attention feed 7-day exhausted-run retention (7235bcb): attention-service (6 cases;
+  their fixtures are dated 2026-07-09).
+- Fenced external observers (PER-1010, e65cc03/ed9c369): runtime-execution spawn origin
+  (local, remote) and "preserves Stop metadata..." (dispatch refused when the run is
+  no longer running).
+- Output authority holds log finalization (PER-282): run-completion "finishes accepted
+  output before ordinary lease teardown..." (object admission, stalled append) and
+  "reports trace completion before a later write throws...".
+- Stale source mutation fence, explicit links only (85b601b): heartbeat-process-recovery
+  "converts a continuation parked for review..." (existing blockers; open sub-tasks with
+  dispatch receipt false and receipt).
+- Bounded wake continuation (PER-1216, 462b88b): execution-continuation "keeps repeated
+  saved-record receipts out of the continuation payload...".
+- Refetch-storm ETag policy (e1e80e5): private-json-etag "returns 304...".
+- Routine coalescing (PER-1310): routines-service "creates a fresh execution issue when
+  the previous routine issue is open but idle".
+- Recovery reconciliation and chat retry fences: issue-recovery-actions "keeps
+  reconciliation pending behind unrelated issue work..."; issue-agent-mutation-ownership
+  "does not dispatch staged retry if the recovery-resolution transaction aborts".
+
 ## PER-1581 permissions-preserving stable upgrade
 
 - Preserve pre-upgrade access: do not backfill commentary or agent directory

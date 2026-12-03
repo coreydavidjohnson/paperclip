@@ -2004,6 +2004,11 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
           .where(inArray(agentWakeupRequests.id, selected.map(({ wake }) => wake.id)));
       }
       return selected;
+    }).catch((err) => {
+      // A transient scan failure must not escape resumeQueuedRuns (it also runs
+      // during startup recovery); the receipts stay deferred for the next pass.
+      logger.warn({ err }, "failed to scan deferred execution receipts");
+      return [];
     });
     const releasedNativeSources = new Set<string>();
     const strandedIssues = new Set<string>();
