@@ -1661,7 +1661,8 @@ export function createHeartbeatRunCompletion(db: Db, dependencies: HeartbeatRunC
             || livenessRun.errorCode === REPOSITORY_CATALOG_UNAVAILABLE_CODE
             || livenessRun.errorCode === REVIEWED_CHAT_BINDING_NOT_READY)
             && isResolvedInteractionContinuationWakeContext(livenessRun.contextSnapshot);
-          const retry = await ((isTransientWorkspacePreparationCode(livenessRun.errorCode) || retryableDatabaseSetupFailure) && !interactionOwnsRetry
+          // Promise.resolve: a retry scheduler may complete synchronously.
+          const retry = await Promise.resolve((isTransientWorkspacePreparationCode(livenessRun.errorCode) || retryableDatabaseSetupFailure) && !interactionOwnsRetry
             ? livenessRun.errorCode === RUNNER_REVISION_MISMATCH_CODE
               ? scheduleBoundedRetryForRun(livenessRun, failedAgent, RUNNER_REVISION_MISMATCH_RETRY)
               : scheduleBoundedRetryForRun(livenessRun, failedAgent)

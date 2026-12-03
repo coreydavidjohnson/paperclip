@@ -724,7 +724,10 @@ export function createHeartbeatRunControl(db: Db, dependencies: HeartbeatRunCont
     let commentIds = queuedCommentIdsFromWakePayload(payload);
     const issueId = readNonEmptyString(payload.issueId);
     if (!issueId || wake.idempotencyKey?.startsWith("chat-inbound:")) return;
-    const terminal = await db.transaction(async tx => {
+    // Retire only passive saved-comment recovery on a finished task. An
+    // explicit Interrupt or Send is the user's decision and follows upstream:
+    // it reopens, defers or blocks the task through ordinary admission.
+    const terminal = !interrupted && await db.transaction(async tx => {
       const [task] = await tx.select({ status: issues.status }).from(issues).where(and(
         eq(issues.companyId, companyId), eq(issues.id, issueId),
       )).for("update");
